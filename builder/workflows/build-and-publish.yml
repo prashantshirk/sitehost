@@ -1,0 +1,470 @@
+# =============================================================================
+# SiteHost — central builder workflow (SOURCE ARTIFACT, do not run from here)
+#
+# This file deliberately lives in builder/workflows/, NOT .github/workflows/,
+# so pushing the SiteHost platform repository triggers nothing.
+#
+# Owner setup (manual, see builder/README.md):
+#   1. Create a SEPARATE PRIVATE repository, e.g. "<owner>/sitehost-builder".
+#   2. Copy this file to  .github/workflows/build-and-publish.yml  there.
+#   3. Copy builder/scripts/* to builder/scripts/ in that repo (same paths).
+#   4. Set repository VARIABLE (not secret) PLATFORM_API_URL, e.g.
+#      https://api.<your-domain>  — and optionally PLATFORM_OIDC_AUDIENCE.
+#   5. Configure the platform API to trust GitHub OIDC tokens whose
+#      repository claim is that private builder repo and whose workflow_ref
+#      claim is this workflow. Nothing else may call the builder endpoints.
+#
+# Trust model:
+#   * No secrets are stored in the builder repo. Ever. There is no
+#     `secrets:` context used below and no `secrets: inherit`.
+#   * prepare + publish jobs prove identity with a short-lived GitHub OIDC
+#     token (id-token: write, audience = platform API). The platform
+#     verifies issuer/signature/audience/expiry plus repository and
+#     workflow_ref claims before releasing anything deployment-scoped.
+#   * The build job runs untrusted customer code (install scripts, build
+#     scripts) with NO id-token permission and NO publish/source
+#     credentials. It only receives source + PUBLIC build env vars via a
+#     1-day artifact. Assume anything in the build job can be exfiltrated
+#     by customer code: that is why only public env vars may enter it.
+#   * Publish uses a fresh, single-deployment, short-lived token minted by
+#     the platform API after OIDC verification, bound to deployment_id +
+#     project_slug + output SHA-256. The publisher re-validates everything.
+#
+# Before production: pin every action below to a full commit SHA
+# (currently pinned to major versions for readability).
+# =============================================================================
+
+name: SiteHost build and publish
+
+"on":
+  workflow_dispatch:
+    inputs:
+      deployment_id:
+        description: "Platform deployment ID (no secrets in inputs, ever)"
+        required: true
+        type: string
+      project_slug:
+        description: "Project slug (flat subdomain label)"
+        required: true
+        type: string
+      source_type:
+        description: "Where the source comes from"
+        required: true
+        type: choice
+        options: [zip, github]
+      framework:
+        description: "Framework preset (fixed commands only, no custom shell)"
+        required: true
+        type: choice
+        options: [plain, react-vite, vue-vite, svelte-vite, astro, angular]
+      root_dir:
+        description: "Project root inside the source tree"
+        required: false
+        default: "."
+        type: string
+      package_manager:
+        description: "Package manager for install/build presets"
+        required: false
+        default: npm
+        type: choice
+        options: [npm, pnpm, yarn]
+      node_version:
+        description: "Node.js major version"
+        required: false
+        default: "22"
+        type: choice
+        options: ["20", "22"]
+      repository_full_name:
+        description: "owner/repo for github sources (empty for zip)"
+        required: false
+        default: ""
+        type: string
+      commit_sha:
+        description: "Full 40-char commit SHA for github sources"
+        required: false
+        default: ""
+        type: string
+      installation_id:
+        description: "GitHub App installation ID for github sources"
+        required: false
+        default: ""
+        type: string
+  # Deliberately NO pull_request / push trigger: customer code must never
+  # run because of a repository event, only via an authenticated dispatch
+  # from the platform API for a specific deployment.
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sitehost-builder-${{ inputs.deployment_id }}
+  cancel-in-progress: false
+
+env:
+  # Repository variable, not a secret. Example: https://api.example.com
+  PLATFORM_API_URL: ${{ vars.PLATFORM_API_URL }}
+  PLATFORM_OIDC_AUDIENCE: ${{ vars.PLATFORM_OIDC_AUDIENCE || 'sitehost-platform-api' }}
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Job 1: prepare — exchange OIDC identity for deployment-scoped source access.
+  # Runs no customer code.
+  # ---------------------------------------------------------------------------
+  prepare:
+    name: Prepare source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write # OIDC to platform API; this job only
+    env:
+      DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+      PROJECT_SLUG: ${{ inputs.project_slug }}
+      SOURCE_TYPE: ${{ inputs.source_type }}
+      FRAMEWORK: ${{ inputs.framework }}
+      ROOT_DIR: ${{ inputs.root_dir }}
+      REPOSITORY_FULL_NAME: ${{ inputs.repository_full_name }}
+      COMMIT_SHA: ${{ inputs.commit_sha }}
+      INSTALLATION_ID: ${{ inputs.installation_id }}
+    steps:
+      - name: Check out SiteHost builder scripts
+        uses: actions/checkout@v4 # TODO(owner): pin to full SHA before production
+        with:
+          path: _sitehost_builder
+          persist-credentials: false
+
+      - name: Validate inputs and configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$PLATFORM_API_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] \
+            || { echo "::error::PLATFORM_API_URL repository variable must be an https origin"; exit 1; }
+          [[ "$DEPLOYMENT_ID" =~ ^[A-Za-z0-9][A-Za-z0-9-]{7,63}$ ]] \
+            || { echo "::error::invalid deployment_id"; exit 1; }
+          [[ "$PROJECT_SLUG" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] \
+            || { echo "::error::invalid project_slug"; exit 1; }
+          [[ "$ROOT_DIR" != /* && "$ROOT_DIR" != *".."* && "$ROOT_DIR" != *"\\"* ]] \
+            || { echo "::error::root_dir must be a relative path without .."; exit 1; }
+          if [ "$SOURCE_TYPE" = "github" ]; then
+            [[ "$REPOSITORY_FULL_NAME" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] \
+              || { echo "::error::invalid repository_full_name"; exit 1; }
+            [[ "$COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]] \
+              || { echo "::error::commit_sha must be a full lowercase SHA"; exit 1; }
+            [[ "$INSTALLATION_ID" =~ ^[0-9]+$ ]] \
+              || { echo "::error::installation_id must be numeric"; exit 1; }
+          fi
+
+      - name: Request deployment source from SiteHost platform API (OIDC)
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          # GitHub OIDC token for the platform API audience. Short-lived;
+          # masked and never printed. The platform verifies the signature
+          # against GitHub's JWKS and checks repository + workflow_ref
+          # claims before releasing a signed source URL (zip) or a
+          # single-repository GitHub App installation token (github).
+          oidc_token="$(curl -fsS \
+            -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${PLATFORM_OIDC_AUDIENCE}" \
+            | jq -er '.value')"
+          echo "::add-mask::${oidc_token}"
+          jq -n \
+            --arg deployment_id "$DEPLOYMENT_ID" \
+            --arg project_slug "$PROJECT_SLUG" \
+            --arg source_type "$SOURCE_TYPE" \
+            --arg repository_full_name "$REPOSITORY_FULL_NAME" \
+            --arg commit_sha "$COMMIT_SHA" \
+            --argjson installation_id "${INSTALLATION_ID:-0}" \
+            '{deployment_id:$deployment_id, project_slug:$project_slug,
+              source_type:$source_type,
+              repository_full_name:$repository_full_name,
+              commit_sha:$commit_sha, installation_id:$installation_id}' \
+            > prepare-request.json
+          curl -fsS -X POST "${PLATFORM_API_URL}/api/builder/prepare" \
+            -H "Authorization: Bearer ${oidc_token}" \
+            -H "Content-Type: application/json" \
+            --data @prepare-request.json \
+            -o prepare-response.json
+          unset oidc_token
+          # Expected response (platform API contract, builder/README.md):
+          # { "download_url": "https://…(signed, minutes-lived)",   // zip
+          #   "installation_token": "ghs_…(1h, one repo, read)",    // github
+          #   "public_env": { "VITE_…": "…" } }  // PUBLIC vars only
+          jq -e '.public_env | type == "object"' prepare-response.json >/dev/null
+          jq '.public_env' prepare-response.json > public-env.json
+
+      - name: Download and safely extract source
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p source
+          if [ "$SOURCE_TYPE" = "zip" ]; then
+            download_url="$(jq -er '.download_url' prepare-response.json)"
+            echo "::add-mask::${download_url}"
+            curl -fsSL --max-filesize 26214400 "$download_url" -o source.zip
+            unset download_url
+            python3 _sitehost_builder/builder/scripts/safe-extract.py source.zip source
+          else
+            installation_token="$(jq -er '.installation_token' prepare-response.json)"
+            echo "::add-mask::${installation_token}"
+            curl -fsSL \
+              -H "Authorization: Bearer ${installation_token}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${REPOSITORY_FULL_NAME}/tarball/${COMMIT_SHA}" \
+              -o source.tar.gz
+            unset installation_token
+            python3 _sitehost_builder/builder/scripts/safe-extract.py \
+              source.tar.gz source --strip-components 1
+          fi
+          rm -f prepare-response.json prepare-request.json source.zip source.tar.gz
+          # Build env comes only from the platform's public vars; a stray
+          # .env in source must never reach the build or the published site.
+          rm -rf source/.git source/.aws source/.ssh
+          find source \( -name '.env' -o -name '.env.*' -o -name '.npmrc' -o -name '.envrc' -o -name '*.pem' -o -name '*.key' \) | while read -r f; do rm -f "$f"; done
+          # root_dir must exist and stay inside the extracted source.
+          root_real="$(realpath "source/${ROOT_DIR}")"
+          source_real="$(realpath source)"
+          case "$root_real" in
+            "$source_real"|"$source_real"/*) ;;
+            *) echo "::error::root_dir escapes source tree"; exit 1 ;;
+          esac
+          [ -d "$root_real" ] || { echo "::error::root_dir not found in source"; exit 1; }
+
+      - name: Upload source bundle for build job
+        uses: actions/upload-artifact@v4 # TODO(owner): pin to full SHA
+        with:
+          name: sitehost-source
+          path: |
+            source
+            public-env.json
+          retention-days: 1
+          if-no-files-found: error
+          include-hidden-files: true
+
+  # ---------------------------------------------------------------------------
+  # Job 2: build — runs UNTRUSTED customer code. No id-token, no credentials,
+  # no cache (a shared cache would be a cross-tenant poisoning channel).
+  # ---------------------------------------------------------------------------
+  build:
+    name: Build site
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read # explicitly no id-token: write here
+    env:
+      DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+      FRAMEWORK: ${{ inputs.framework }}
+      ROOT_DIR: ${{ inputs.root_dir }}
+      PACKAGE_MANAGER: ${{ inputs.package_manager }}
+    steps:
+      - name: Check out SiteHost builder scripts
+        uses: actions/checkout@v4 # TODO(owner): pin to full SHA before production
+        with:
+          path: _sitehost_builder
+          persist-credentials: false
+
+      - name: Download source bundle
+        uses: actions/download-artifact@v4 # TODO(owner): pin to full SHA
+        with:
+          name: sitehost-source
+          path: _work
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4 # TODO(owner): pin to full SHA
+        with:
+          node-version: ${{ inputs.node_version }}
+          # No dependency cache: cross-tenant cache poisoning risk.
+
+      - name: Build with fixed preset commands
+        shell: bash
+        run: |
+          set -euo pipefail
+          root_real="$(realpath "_work/source/${ROOT_DIR}")"
+          source_real="$(realpath _work/source)"
+          case "$root_real" in
+            "$source_real"|"$source_real"/*) ;;
+            *) echo "::error::root_dir escapes source tree"; exit 1 ;;
+          esac
+
+          plan="$(node _sitehost_builder/builder/scripts/preset-commands.mjs \
+            --preset "$FRAMEWORK" --package-manager "$PACKAGE_MANAGER" \
+            --root "$root_real")"
+          echo "$plan" | jq -r '.warnings[]? | "::warning::" + .'
+
+          if [ "$FRAMEWORK" != "plain" ]; then
+            if [ "$PACKAGE_MANAGER" != "npm" ]; then
+              corepack enable
+            fi
+            # WARNING: public build env vars only. Anything exported here
+            # is visible to customer install/build scripts and is baked
+            # into the published static output. The platform API must
+            # only return vars the user marked public; secret-looking
+            # unprefixed names are refused as a second line of defence.
+            while IFS=$'\t' read -r key value_b64; do
+              [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] \
+                || { echo "::error::invalid env var name: ${key}"; exit 1; }
+              if [[ "$key" =~ (SECRET|TOKEN|PASSWORD|PRIVATE) ]] \
+                 && [[ ! "$key" =~ ^(VITE_|NEXT_PUBLIC_|PUBLIC_|REACT_APP_) ]]; then
+                echo "::error::refusing secret-looking env var in build: ${key}"
+                exit 1
+              fi
+              export "${key}=$(printf '%s' "$value_b64" | base64 -d)"
+            done < <(jq -r 'to_entries[] | [.key, (.value | @base64)] | @tsv' \
+                       _work/public-env.json)
+
+            mapfile -t install_cmd < <(echo "$plan" | jq -r '.install[]')
+            mapfile -t build_cmd < <(echo "$plan" | jq -r '.build[]')
+            echo "Install: ${install_cmd[*]}"
+            (cd "$root_real" && "${install_cmd[@]}")
+            echo "Build: ${build_cmd[*]}"
+            (cd "$root_real" && "${build_cmd[@]}")
+          fi
+
+          output_dir="$(node _sitehost_builder/builder/scripts/preset-commands.mjs \
+            --preset "$FRAMEWORK" --package-manager "$PACKAGE_MANAGER" \
+            --root "$root_real" --resolve-output)"
+          mkdir -p staged-output
+          if [ "$FRAMEWORK" = "plain" ]; then
+            # Plain sites publish the root dir; never publish VCS or
+            # dependency internals that happened to be uploaded.
+            rsync -a --exclude '.git' --exclude 'node_modules' \
+              --exclude '.env' --exclude '.env.*' \
+              "${output_dir}/" staged-output/
+          else
+            cp -a "${output_dir}/." staged-output/
+          fi
+
+          node _sitehost_builder/builder/scripts/validate-output.mjs staged-output
+          (cd staged-output && zip -qr ../output.zip .)
+          sha256sum output.zip | awk '{print $1}' > output.sha256
+          echo "Output: $(cat output.sha256) ($(stat -c%s output.zip) bytes)"
+
+      - name: Upload built output
+        uses: actions/upload-artifact@v4 # TODO(owner): pin to full SHA
+        with:
+          name: sitehost-output
+          path: |
+            output.zip
+            output.sha256
+          retention-days: 1
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # Job 3: publish — fresh OIDC identity, deployment-scoped publish token.
+  # Runs no customer code; re-validates the artifact it downloaded.
+  # `if: always()` so prepare/build failures are reported to the platform
+  # instead of leaving the deployment stuck in "building".
+  # ---------------------------------------------------------------------------
+  publish:
+    name: Publish site
+    needs: [prepare, build]
+    if: >-
+      always() &&
+      needs.prepare.result != 'cancelled' &&
+      needs.build.result != 'cancelled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write # OIDC to platform API; this job only
+    env:
+      DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+      PROJECT_SLUG: ${{ inputs.project_slug }}
+    steps:
+      - name: Check out SiteHost builder scripts
+        if: needs.build.result == 'success'
+        uses: actions/checkout@v4 # TODO(owner): pin to full SHA before production
+        with:
+          path: _sitehost_builder
+          persist-credentials: false
+
+      - name: Download built output
+        if: needs.build.result == 'success'
+        uses: actions/download-artifact@v4 # TODO(owner): pin to full SHA
+        with:
+          name: sitehost-output
+          path: _publish
+
+      - name: Re-validate output and publish to SiteHost
+        if: needs.build.result == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          cd _publish
+          expected_sha="$(cat output.sha256)"
+          actual_sha="$(sha256sum output.zip | awk '{print $1}')"
+          [ "$expected_sha" = "$actual_sha" ] \
+            || { echo "::error::output checksum mismatch"; exit 1; }
+          python3 ../_sitehost_builder/builder/scripts/safe-extract.py \
+            output.zip recheck
+          node ../_sitehost_builder/builder/scripts/validate-output.mjs recheck
+
+          oidc_token="$(curl -fsS \
+            -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${PLATFORM_OIDC_AUDIENCE}" \
+            | jq -er '.value')"
+          echo "::add-mask::${oidc_token}"
+          # Fresh token, bound by the platform to this deployment + slug +
+          # output hash, minutes-lived, single-purpose. Not reusable for
+          # another deployment or a different artifact.
+          jq -n --arg deployment_id "$DEPLOYMENT_ID" \
+                --arg project_slug "$PROJECT_SLUG" \
+                --arg output_sha256 "$actual_sha" \
+            '{deployment_id:$deployment_id, project_slug:$project_slug,
+              output_sha256:$output_sha256}' > token-request.json
+          curl -fsS -X POST "${PLATFORM_API_URL}/api/builder/publish-token" \
+            -H "Authorization: Bearer ${oidc_token}" \
+            -H "Content-Type: application/json" \
+            --data @token-request.json -o token-response.json
+          publish_url="$(jq -er '.publish_url' token-response.json)"
+          publish_token="$(jq -er '.publish_token' token-response.json)"
+          echo "::add-mask::${publish_token}"
+          [[ "$publish_url" =~ ^https:// ]] \
+            || { echo "::error::publish_url must be https"; exit 1; }
+          curl -fsS -X POST "$publish_url" \
+            -H "X-Publish-Token: ${publish_token}" \
+            -F "file=@output.zip" \
+            -F "spaFallback=true"
+          unset publish_token
+          jq -n --arg deployment_id "$DEPLOYMENT_ID" \
+                --arg output_sha256 "$actual_sha" \
+            '{deployment_id:$deployment_id, output_sha256:$output_sha256,
+              status:"success"}' > complete-request.json
+          curl -fsS -X POST "${PLATFORM_API_URL}/api/builder/complete" \
+            -H "Authorization: Bearer ${oidc_token}" \
+            -H "Content-Type: application/json" \
+            --data @complete-request.json
+          unset oidc_token
+          rm -f token-request.json token-response.json complete-request.json
+
+      - name: Report failure to SiteHost platform API
+        # Always runs on prepare/build/publish failure so the deployment
+        # leaves the building state. Best-effort: if this report itself
+        # fails, the platform's stale-deployment sweeper is the backstop
+        # (see docs/RUNBOOK.md, stuck queue).
+        if: >-
+          always() &&
+          (needs.prepare.result == 'failure' ||
+           needs.build.result == 'failure' ||
+           failure())
+        shell: bash
+        run: |
+          set -uo pipefail
+          oidc_token="$(curl -fsS \
+            -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${PLATFORM_OIDC_AUDIENCE}" \
+            | jq -er '.value')" || exit 0
+          echo "::add-mask::${oidc_token}"
+          jq -n --arg deployment_id "$DEPLOYMENT_ID" \
+                --arg prepare "${{ needs.prepare.result }}" \
+                --arg build "${{ needs.build.result }}" \
+            '{deployment_id:$deployment_id, status:"failed",
+              prepare_result:$prepare, build_result:$build}' \
+            | curl -fsS -X POST "${PLATFORM_API_URL}/api/builder/failed" \
+                -H "Authorization: Bearer ${oidc_token}" \
+                -H "Content-Type: application/json" \
+                --data @- || true

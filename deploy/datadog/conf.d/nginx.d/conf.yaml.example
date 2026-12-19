@@ -1,0 +1,35 @@
+# SiteHost — Datadog nginx integration EXAMPLE (VM1).
+# Owner copies to /etc/datadog-agent/conf.d/nginx.d/conf.yaml.
+# Requires nginx stub_status on localhost only, e.g. in a server block:
+#   location = /nginx_status {
+#       stub_status;
+#       allow 127.0.0.1;
+#       deny all;
+#   }
+init_config:
+
+instances:
+  - nginx_status_url: http://127.0.0.1/nginx_status
+    tags:
+      - "service:sitehost"
+      - "role:tenant-serving"
+
+logs:
+  - type: file
+    path: /var/log/nginx/sitehost-sites.access.log
+    service: sitehost-nginx
+    source: nginx
+    tags:
+      - "env:production"
+  - type: file
+    path: /var/log/nginx/sitehost-sites.error.log
+    service: sitehost-nginx
+    source: nginx
+    tags:
+      - "env:production"
+  - type: file
+    path: /var/log/nginx/sitehost-unknown.access.log
+    service: sitehost-nginx-unknown-host
+    source: nginx
+    tags:
+      - "env:production"

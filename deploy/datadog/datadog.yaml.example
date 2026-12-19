@@ -1,0 +1,29 @@
+# SiteHost — Datadog Agent main config EXAMPLE.
+# Owner copies to /etc/datadog-agent/datadog.yaml on each VM and fills in
+# the API key by hand. NEVER commit a real key. Nothing here is executed
+# by this repo.
+#
+# WARNING: verify current Datadog student-pack / free-tier entitlement
+# before installing. Do not enable paid add-ons (APM, NPM, DBM, custom
+# metrics beyond plan, log ingestion volume) without checking cost first.
+
+api_key: "REPLACE_WITH_DATADOG_API_KEY"   # placeholder — owner fills manually
+site: datadoghq.com                        # or datadoghq.eu — match the account
+
+hostname: sitehost-vm1                     # sitehost-vm1 / sitehost-vm2 per VM
+tags:
+  - "service:sitehost"
+  - "env:production"
+
+# Log collection for the integrations in conf.d/ (nginx, systemd journal).
+logs_enabled: true
+
+# Process checks (conf.d/process.d) need this; it is included in infra
+# monitoring on most plans — confirm entitlement before enabling.
+process_config:
+  enabled: "true"
+
+# Keep the agent's own footprint small on 1-2 vCPU VMs.
+use_dogstatsd: false
+apm_config:
+  enabled: false        # APM is a paid add-on — leave off unless owner opts in

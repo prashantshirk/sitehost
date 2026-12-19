@@ -1,0 +1,48 @@
+# SiteHost API (control plane) — VM2. TEMPLATE: owner installs manually.
+# Install: cp to /etc/systemd/system/, then
+#   systemctl daemon-reload && systemctl enable --now sitehost-api
+[Unit]
+Description=SiteHost API (control plane)
+Documentation=https://github.com/OWNER/sitehost
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sitehost
+Group=sitehost
+WorkingDirectory=/opt/sitehost
+ExecStart=/opt/sitehost/bin/sitehost-api
+# All secrets/config live here (root:sitehost 0640), never in the unit file.
+EnvironmentFile=/etc/sitehost/sitehost.env
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+KillSignal=SIGTERM
+
+# --- hardening ---
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+# API writes only its data dir (uploads, logs); everything else read-only.
+ReadWritePaths=/var/lib/sitehost
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0027
+
+# Resource guardrails (tune after observing real usage).
+MemoryMax=1G
+TasksMax=256
+
+[Install]
+WantedBy=multi-user.target

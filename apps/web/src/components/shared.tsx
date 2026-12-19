@@ -1,0 +1,153 @@
+import { useEffect, useState, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
+import { errorMessage } from '../lib/api';
+import type { DeploymentStatus, ProjectStatus } from '../lib/types';
+import { Badge } from './ui/badge';
+import { Skeleton } from './ui/skeleton';
+import { formatDuration, timeAgo } from '../lib/format';
+import { GitBranch } from 'lucide-react';
+
+export function useAsync<T>(fn: () => Promise<T>, deps: unknown[] = []) {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [nonce, setNonce] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true); setError(null);
+    fn().then((d) => { if (!cancelled) setData(d); })
+      .catch((e) => { if (!cancelled) setError(errorMessage(e)); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [...deps, nonce]);
+  return { data, error, loading, reload: () => setNonce((n) => n + 1), setData };
+}
+
+export const btnPrimary = 'inline-flex items-center justify-center gap-2 rounded-md bg-primary h-9 px-4 text-sm font-medium text-primary-foreground transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50';
+export const btnSecondary = 'inline-flex items-center justify-center gap-2 rounded-md border border-input bg-background h-9 px-4 text-sm font-medium text-foreground transition hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50';
+export const btnDanger = 'inline-flex items-center justify-center gap-2 rounded-md border border-input bg-background h-9 px-4 text-sm font-medium text-red-600 dark:text-red-400 transition hover:bg-red-500/10 disabled:cursor-not-allowed disabled:opacity-50';
+export const inputCls = 'flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm text-foreground placeholder:text-muted-foreground focus:border-ring';
+export const labelCls = 'block text-sm font-medium text-foreground mb-1.5';
+export const cardCls = 'rounded-md border bg-card text-card-foreground p-5 transition-colors hover:border-foreground/30';
+
+export function PageHeader({ title, description, action }: { title: string; description?: string; action?: ReactNode }) {
+  return (
+    <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
+        {description && <p className="mt-1 text-sm text-muted-foreground">{description}</p>}
+      </div>
+      {action}
+    </div>
+  );
+}
+
+export function Spinner({ label = 'Loading…' }: { label?: string }) {
+  return (
+    <div className="space-y-3 py-4" role="status" aria-label={label}>
+      <Skeleton className="h-8 w-48" />
+      <Skeleton className="h-24 w-full" />
+      <Skeleton className="h-24 w-full" />
+      <span className="sr-only">{label}</span>
+    </div>
+  );
+}
+
+export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  return (
+    <div className="rounded-md border border-red-600/30 bg-red-500/10 p-5" role="alert">
+      <p className="text-sm font-medium text-red-600 dark:text-red-400 dark:text-red-400">Could not load this.</p>
+      <p className="mt-1 text-sm text-red-600 dark:text-red-400">{message}</p>
+      {onRetry && <button type="button" onClick={onRetry} className={`${btnSecondary} mt-3`}>Try again</button>}
+    </div>
+  );
+}
+
+export function EmptyState({ title, body, action }: { title: string; body?: string; action?: ReactNode }) {
+  return (
+    <div className="rounded-md border border-dashed border-input bg-card px-5 py-10 text-center">
+      <p className="font-medium">{title}</p>
+      {body && <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">{body}</p>}
+      {action && <div className="mt-4">{action}</div>}
+    </div>
+  );
+}
+
+const deploymentVariant: Record<DeploymentStatus, 'secondary' | 'warning' | 'info' | 'success' | 'error'> = {
+  queued: 'secondary', building: 'warning', publishing: 'info',
+  success: 'success', failed: 'error', cancelled: 'secondary',
+};
+const deploymentDot: Record<DeploymentStatus, string> = {
+  queued: 'bg-neutral-400', building: 'bg-amber-500 animate-pulse', publishing: 'bg-blue-500 animate-pulse',
+  success: 'bg-green-500', failed: 'bg-red-500', cancelled: 'bg-neutral-400',
+};
+export function StatusDot({ status }: { status: DeploymentStatus }) {
+  return <span className={`h-2 w-2 shrink-0 rounded-full ${deploymentDot[status] ?? deploymentDot.queued}`} aria-hidden />;
+}
+export function DeploymentChip({ status }: { status: DeploymentStatus }) {
+  const label = status === 'success' ? 'Ready' : status;
+  return <Badge variant={deploymentVariant[status] ?? 'secondary'}><StatusDot status={status} />{label}</Badge>;
+}
+const projectVariant: Record<ProjectStatus, 'success' | 'warning' | 'secondary' | 'error'> = {
+  active: 'success', paused: 'warning', deleted: 'secondary', suspended: 'error',
+};
+export function ProjectChip({ status }: { status: ProjectStatus }) {
+  return <Badge variant={projectVariant[status] ?? 'secondary'}>{status}</Badge>;
+}
+
+export function UsageBar({ used, limit, label }: { used: number; limit: number; label: string }) {
+  const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
+  return (
+    <div>
+      <div className="h-2 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label={label} aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+        <div className={`h-full rounded-full ${pct >= 90 ? 'bg-red-500' : pct >= 70 ? 'bg-amber-500' : 'bg-foreground'}`} style={{ width: `${pct}%` }} />
+      </div>
+      <p className="mt-1.5 text-xs text-muted-foreground">{pct}% used</p>
+    </div>
+  );
+}
+
+export function ConfirmButton({ label, confirmLabel, onConfirm, className = btnDanger, disabled }: {
+  label: string; confirmLabel: string; onConfirm: () => Promise<void> | void; className?: string; disabled?: boolean;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  if (!confirming) {
+    return <button type="button" disabled={disabled} className={className} onClick={() => setConfirming(true)}>{label}</button>;
+  }
+  return (
+    <span className="inline-flex flex-wrap items-center gap-2">
+      <button type="button" disabled={busy} className={className}
+        onClick={async () => { setBusy(true); try { await onConfirm(); } finally { setBusy(false); setConfirming(false); } }}>
+        {busy ? 'Working…' : confirmLabel}
+      </button>
+      <button type="button" disabled={busy} className={btnSecondary} onClick={() => setConfirming(false)}>Keep</button>
+    </span>
+  );
+}
+
+export function DeploymentRow({ d, showProject }: { d: import('../lib/types').Deployment; showProject?: boolean }) {
+  return (
+    <li className="group flex flex-wrap items-center gap-x-4 gap-y-1 px-5 py-3.5 transition-colors hover:bg-muted/40">
+      <StatusDot status={d.status} />
+      <div className="min-w-0">
+        <Link to={`/deployments/${d.id}`} className="block truncate text-sm font-medium hover:underline">
+          {d.commitSha ? <span className="font-mono">{d.commitSha.slice(0, 7)}</span> : <span className="capitalize">{d.source} deployment</span>}
+          <span className="ml-2 font-mono text-xs font-normal text-muted-foreground">{d.id.slice(0, 8)}</span>
+        </Link>
+        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <span className="capitalize">{d.status === 'success' ? 'Ready' : d.status}</span>
+          <span aria-hidden>·</span><span>Production</span>
+          {d.branch && <><span aria-hidden>·</span><GitBranch className="h-3 w-3" aria-hidden /><span className="font-mono">{d.branch}</span></>}
+          {showProject && <><span aria-hidden>·</span><Link to={`/projects/${d.projectId}`} className="hover:underline">Project</Link></>}
+        </p>
+      </div>
+      <div className="ml-auto text-right text-xs text-muted-foreground">
+        <p>{timeAgo(d.createdAt)}</p>
+        <p className="font-mono">{formatDuration(d.startedAt ?? d.queuedAt, d.finishedAt)}</p>
+      </div>
+      {d.errorSummary && <p className="w-full text-sm text-red-600 dark:text-red-400">{d.errorSummary}</p>}
+    </li>
+  );
+}

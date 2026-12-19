@@ -1,0 +1,60 @@
+# SiteHost — never commit secrets, builds, or runtime data.
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+*.env
+!*.env.example
+*.pem
+*.key
+*.p12
+credentials.json
+service-account*.json
+
+# Node / frontend
+node_modules/
+dist/
+build/
+.vite/
+*.tsbuildinfo
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Go
+/bin/
+*.exe
+*.test
+*.out
+coverage.out
+sitehost-api
+sitehost-publisher
+
+# Runtime data (uploads, releases, logs, local DB dumps)
+/data/
+data/
+*.log
+logs/
+*.sql.gz
+backups/
+
+# Generated nginx maps (publisher output; examples are committed)
+sites.map
+spa.map
+!*.map.example
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Misc
+tmp/
+*.tmp
+.cache/
+
+__pycache__/
+*.pyc

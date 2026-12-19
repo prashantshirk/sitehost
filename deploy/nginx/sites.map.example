@@ -1,0 +1,10 @@
+# Example of the publisher-generated hostname -> slug map.
+# Installed at /etc/nginx/sitehost/sites.map on VM1. DO NOT hand-edit in
+# production: the publisher regenerates this file atomically (write temp +
+# rename) from the database whenever a project is created/renamed/deleted,
+# validates every slug against ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$, runs
+# `nginx -t`, and only then reloads nginx. A failed test keeps the old map.
+#
+# Format: one line per project, "<slug>.<wildcard-domain>  <slug>;"
+dev-demo.sites.example.com    dev-demo;
+my-portfolio.sites.example.com my-portfolio;

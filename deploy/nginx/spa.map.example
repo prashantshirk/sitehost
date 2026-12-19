@@ -1,0 +1,6 @@
+# Example of the publisher-generated slug -> SPA-fallback map.
+# Installed at /etc/nginx/sitehost/spa.map on VM1, regenerated atomically
+# together with sites.map. 1 = fall back to /index.html for unknown paths
+# (React/Vue/Svelte/Angular SPAs), 0 = serve tenant 404.html / platform 404.
+dev-demo      0;
+my-portfolio  1;

@@ -1,0 +1,21 @@
+# SiteHost — Datadog log collection EXAMPLE (systemd journal).
+# Owner copies to /etc/datadog-agent/conf.d/logs.d/conf.yaml.
+# The dd-agent user needs journal read access:
+#   sudo usermod -aG systemd-journal dd-agent
+# Log ingestion is billed by volume on paid plans — check the account's
+# student-pack/free entitlement and set exclusion filters if needed.
+init_config:
+
+instances: []
+
+logs:
+  - type: journald
+    service: sitehost-api
+    source: sitehost
+    include_units: ["sitehost-api.service"]
+    tags: ["env:production"]
+  - type: journald
+    service: sitehost-publisher
+    source: sitehost
+    include_units: ["sitehost-publisher.service"]
+    tags: ["env:production"]

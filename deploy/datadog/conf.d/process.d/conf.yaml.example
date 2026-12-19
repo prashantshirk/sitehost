@@ -1,0 +1,23 @@
+# SiteHost — Datadog process checks EXAMPLE.
+# Owner copies to /etc/datadog-agent/conf.d/process.d/conf.yaml
+# (VM1: publisher + nginx + cloudflared; VM2: api + cloudflared).
+# Confirm process monitoring is included in the account's plan first.
+init_config:
+
+instances:
+  - name: sitehost-api
+    search_string: ["sitehost-api"]
+    exact_match: false
+    tags: ["service:sitehost"]
+  - name: sitehost-publisher
+    search_string: ["sitehost-publisher"]
+    exact_match: false
+    tags: ["service:sitehost"]
+  - name: nginx
+    search_string: ["nginx"]
+    exact_match: false
+    tags: ["service:sitehost"]
+  - name: cloudflared
+    search_string: ["cloudflared"]
+    exact_match: false
+    tags: ["service:sitehost"]

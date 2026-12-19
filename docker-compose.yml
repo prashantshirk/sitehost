@@ -1,0 +1,43 @@
+# SiteHost — local development dependencies ONLY.
+# One command:  docker compose up -d postgres
+# Disposable credentials (sitehost/sitehost) for a throwaway local DB.
+# Never use this file, these credentials, or this volume in production.
+name: sitehost-local
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: sitehost
+      POSTGRES_PASSWORD: sitehost
+      # Name contains "local" so database/seed.sql's guard allows it.
+      POSTGRES_DB: sitehost_local
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - sitehost-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sitehost -d sitehost_local"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  # Optional: smoke-test the tenant nginx template against local files.
+  #   docker compose --profile nginx-test up nginx-test
+  # Serves ./deploy/nginx/pages as a stand-in site on http://127.0.0.1:8080
+  # (full map-based config needs the publisher; this is a static check).
+  nginx-test:
+    image: nginx:1.27-alpine
+    profiles: ["nginx-test"]
+    ports:
+      - "127.0.0.1:8080:80"
+    volumes:
+      - ./deploy/nginx/pages:/usr/share/nginx/html:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/404.html >/dev/null"]
+      interval: 5s
+      timeout: 2s
+      retries: 5
+
+volumes:
+  sitehost-pgdata:

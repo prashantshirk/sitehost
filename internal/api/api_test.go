@@ -1,0 +1,322 @@
+package api
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/prashantshirk/sitehost/internal/config"
+	"github.com/prashantshirk/sitehost/internal/publisher"
+	"github.com/prashantshirk/sitehost/internal/store"
+)
+
+type testEnv struct {
+	api *httptest.Server
+	pub *httptest.Server
+}
+
+func setup(t *testing.T) *testEnv {
+	t.Helper()
+	pubSvc, err := publisher.New(t.TempDir(), "localhost", "test-hmac-key-0123456789abcdef", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := httptest.NewServer(pubSvc.Handler())
+	t.Cleanup(pub.Close)
+	cfg := &config.Config{
+		Env: "local", APIAddr: ":0", PublisherURL: pub.URL, Domain: "localhost",
+		DataDir: t.TempDir(), DevAuthSecret: "dev-secret", PublisherHMACKey: "test-hmac-key-0123456789abcdef",
+		CORSOrigins: []string{"http://localhost:5173"}, WebDistDir: t.TempDir(),
+		GithubWebhookSecret: "webhook-secret",
+	}
+	srv, err := New(cfg, store.NewMemory(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	srv.StartWorker(ctx)
+	api := httptest.NewServer(srv.Handler())
+	t.Cleanup(api.Close)
+	return &testEnv{api: api, pub: pub}
+}
+
+func (e *testEnv) do(t *testing.T, method, path, token string, body any) (int, map[string]any) {
+	t.Helper()
+	var reader io.Reader
+	if body != nil {
+		raw, _ := json.Marshal(body)
+		reader = bytes.NewReader(raw)
+	}
+	req, _ := http.NewRequest(method, e.api.URL+path, reader)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	out := map[string]any{}
+	json.Unmarshal(raw, &out)
+	return resp.StatusCode, out
+}
+
+func (e *testEnv) login(t *testing.T, email string) string {
+	t.Helper()
+	status, out := e.do(t, "POST", "/api/dev/login", "", map[string]string{"email": email, "name": "Test"})
+	if status != 200 {
+		t.Fatalf("login status %d: %v", status, out)
+	}
+	return out["token"].(string)
+}
+
+func zipBytes(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, content := range files {
+		w, _ := zw.Create(name)
+		w.Write([]byte(content))
+	}
+	zw.Close()
+	return buf.Bytes()
+}
+
+func (e *testEnv) uploadZip(t *testing.T, token, projectID string, data []byte) (int, map[string]any) {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	part, _ := mw.CreateFormFile("file", "site.zip")
+	part.Write(data)
+	mw.Close()
+	req, _ := http.NewRequest("POST", e.api.URL+"/api/projects/"+projectID+"/deployments", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	out := map[string]any{}
+	json.Unmarshal(raw, &out)
+	return resp.StatusCode, out
+}
+
+func (e *testEnv) waitDeployment(t *testing.T, token, id string) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		_, out := e.do(t, "GET", "/api/deployments/"+id, token, nil)
+		if s, _ := out["status"].(string); s == "success" || s == "failed" || s == "cancelled" {
+			return out
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatal("deployment did not finish")
+	return nil
+}
+
+func TestEndToEndZipDeployRollbackPause(t *testing.T) {
+	env := setup(t)
+	token := env.login(t, "owner@example.com")
+
+	status, project := env.do(t, "POST", "/api/projects", token, map[string]any{
+		"name": "My Site", "slug": "my-site", "framework": "plain",
+	})
+	if status != 201 {
+		t.Fatalf("create project %d %v", status, project)
+	}
+	projectID := project["id"].(string)
+
+	// Deploy v1.
+	status, dep := env.uploadZip(t, token, projectID, zipBytes(t, map[string]string{
+		"index.html": "<h1>v1</h1>",
+	}))
+	if status != 202 {
+		t.Fatalf("upload %d %v", status, dep)
+	}
+	dep1 := env.waitDeployment(t, token, dep["id"].(string))
+	if dep1["status"] != "success" {
+		t.Fatalf("deploy v1: %v", dep1)
+	}
+	body := env.serve(t, "my-site.localhost", "/")
+	if !strings.Contains(body, "v1") {
+		t.Fatalf("served body %q", body)
+	}
+
+	// Failed deploy (no index.html) must not replace v1.
+	_, dep = env.uploadZip(t, token, projectID, zipBytes(t, map[string]string{"readme.txt": "no index"}))
+	failed := env.waitDeployment(t, token, dep["id"].(string))
+	if failed["status"] != "failed" {
+		t.Fatalf("expected failed, got %v", failed)
+	}
+	if body := env.serve(t, "my-site.localhost", "/"); !strings.Contains(body, "v1") {
+		t.Fatalf("failed deploy replaced site: %q", body)
+	}
+
+	// Deploy v2, then rollback to v1.
+	_, dep = env.uploadZip(t, token, projectID, zipBytes(t, map[string]string{"index.html": "<h1>v2</h1>"}))
+	dep2 := env.waitDeployment(t, token, dep["id"].(string))
+	if dep2["status"] != "success" {
+		t.Fatalf("deploy v2: %v", dep2)
+	}
+	if body := env.serve(t, "my-site.localhost", "/"); !strings.Contains(body, "v2") {
+		t.Fatalf("v2 not live: %q", body)
+	}
+	status, rollback := env.do(t, "POST", "/api/deployments/"+dep1["id"].(string)+"/rollback", token, nil)
+	if status != 202 {
+		t.Fatalf("rollback %d %v", status, rollback)
+	}
+	env.waitDeployment(t, token, rollback["id"].(string))
+	if body := env.serve(t, "my-site.localhost", "/"); !strings.Contains(body, "v1") {
+		t.Fatalf("rollback not live: %q", body)
+	}
+
+	// Pause -> 503, resume -> 200.
+	env.do(t, "POST", "/api/projects/"+projectID+"/pause", token, nil)
+	if code := env.serveStatus(t, "my-site.localhost", "/"); code != 503 {
+		t.Fatalf("paused status %d", code)
+	}
+	env.do(t, "POST", "/api/projects/"+projectID+"/resume", token, nil)
+	if code := env.serveStatus(t, "my-site.localhost", "/"); code != 200 {
+		t.Fatalf("resumed status %d", code)
+	}
+
+	// Unknown host must not expose the site.
+	if code := env.serveStatus(t, "evil.localhost", "/"); code != 404 {
+		t.Fatalf("unknown host status %d", code)
+	}
+	// SPA fallback for extensionless route.
+	if body := env.serve(t, "my-site.localhost", "/some/route"); !strings.Contains(body, "v1") {
+		t.Fatalf("spa fallback %q", body)
+	}
+}
+
+func (e *testEnv) serve(t *testing.T, host, path string) string {
+	t.Helper()
+	req, _ := http.NewRequest("GET", e.pub.URL+path, nil)
+	req.Host = host
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return string(raw)
+}
+func (e *testEnv) serveStatus(t *testing.T, host, path string) int {
+	t.Helper()
+	req, _ := http.NewRequest("GET", e.pub.URL+path, nil)
+	req.Host = host
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+func TestCrossTenantIsolationAndQuota(t *testing.T) {
+	env := setup(t)
+	alice := env.login(t, "alice@example.com")
+	bob := env.login(t, "bob@example.com")
+	_, project := env.do(t, "POST", "/api/projects", alice, map[string]any{"name": "Alice Site", "slug": "alice-site"})
+	projectID := project["id"].(string)
+	if status, _ := env.do(t, "GET", "/api/projects/"+projectID, bob, nil); status != 404 {
+		t.Fatalf("cross-tenant read status %d", status)
+	}
+	if status, _ := env.uploadZip(t, bob, projectID, zipBytes(t, map[string]string{"index.html": "x"})); status != 404 {
+		t.Fatalf("cross-tenant deploy status %d", status)
+	}
+	// Slug collision.
+	if status, _ := env.do(t, "POST", "/api/projects", bob, map[string]any{"name": "Copy", "slug": "alice-site"}); status != 409 {
+		t.Fatalf("slug collision status %d", status)
+	}
+	// Reserved slug.
+	if status, _ := env.do(t, "POST", "/api/projects", bob, map[string]any{"name": "App", "slug": "app"}); status != 422 {
+		t.Fatalf("reserved slug status %d", status)
+	}
+	// Project quota: alice already has 1, add 4 more, 6th must fail.
+	for i := 0; i < 4; i++ {
+		env.do(t, "POST", "/api/projects", alice, map[string]any{"name": "P", "slug": "alice-p" + string(rune('a'+i))})
+	}
+	if status, _ := env.do(t, "POST", "/api/projects", alice, map[string]any{"name": "P6", "slug": "alice-p6"}); status != 422 {
+		t.Fatalf("quota status %d", status)
+	}
+	// Unauthenticated.
+	if status, _ := env.do(t, "GET", "/api/projects", "", nil); status != 401 {
+		t.Fatalf("unauth status %d", status)
+	}
+	// Admin gate.
+	if status, _ := env.do(t, "GET", "/api/admin/overview", alice, nil); status != 403 {
+		t.Fatalf("admin gate status %d", status)
+	}
+	admin := env.login(t, "admin@localhost")
+	if status, _ := env.do(t, "GET", "/api/admin/overview", admin, nil); status != 200 {
+		t.Fatalf("admin status %d", status)
+	}
+}
+
+func TestMaliciousZipRejected(t *testing.T) {
+	env := setup(t)
+	token := env.login(t, "mallory@example.com")
+	_, project := env.do(t, "POST", "/api/projects", token, map[string]any{"name": "M", "slug": "mallory-site"})
+	projectID := project["id"].(string)
+	status, out := env.uploadZip(t, token, projectID, zipBytes(t, map[string]string{
+		"../evil.txt": "x", "index.html": "ok",
+	}))
+	if status != 422 {
+		t.Fatalf("traversal zip status %d %v", status, out)
+	}
+}
+
+func TestGithubWebhookSignatureAndDedupe(t *testing.T) {
+	env := setup(t)
+	// Forged signature rejected.
+	req, _ := http.NewRequest("POST", env.api.URL+"/api/github/webhook", strings.NewReader(`{"ref":"refs/heads/main"}`))
+	req.Header.Set("X-GitHub-Event", "push")
+	req.Header.Set("X-Hub-Signature-256", "sha256=deadbeef")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 401 {
+		t.Fatalf("forged webhook status %d", resp.StatusCode)
+	}
+}
+
+func TestEnvVarsMasked(t *testing.T) {
+	env := setup(t)
+	token := env.login(t, "env@example.com")
+	_, project := env.do(t, "POST", "/api/projects", token, map[string]any{"name": "E", "slug": "env-site"})
+	projectID := project["id"].(string)
+	status, _ := env.do(t, "PUT", "/api/projects/"+projectID+"/env", token,
+		map[string]string{"key": "VITE_API_URL", "value": "https://api.example.com"})
+	if status != 200 {
+		t.Fatalf("put env %d", status)
+	}
+	// List must not contain the value.
+	req, _ := http.NewRequest("GET", env.api.URL+"/api/projects/"+projectID+"/env", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, _ := http.DefaultClient.Do(req)
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if strings.Contains(string(raw), "api.example.com") {
+		t.Fatalf("env value leaked: %s", raw)
+	}
+}

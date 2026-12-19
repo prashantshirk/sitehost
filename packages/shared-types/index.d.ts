@@ -1,0 +1,33 @@
+export type Role = 'user' | 'admin';
+export type ProjectStatus = 'active' | 'paused' | 'deleted' | 'suspended';
+export type DeploymentStatus = 'queued' | 'building' | 'publishing' | 'success' | 'failed' | 'cancelled';
+export type DeploymentSource = 'zip' | 'github' | 'rollback' | 'redeploy';
+export type Framework = 'plain' | 'react-vite' | 'vue-vite' | 'svelte-vite' | 'astro' | 'angular';
+export type PackageManager = 'npm' | 'pnpm' | 'yarn';
+
+export interface User { id: string; email: string; name: string; role: Role; emailVerified: boolean; createdAt: string; }
+export interface Project {
+  id: string; ownerId: string; name: string; slug: string; framework: Framework | string;
+  rootDir: string; packageManager: PackageManager | string; nodeVersion: string; spaFallback: boolean;
+  status: ProjectStatus; storageBytes: number; productionUrl: string;
+  githubRepoFullName?: string; productionBranch?: string; createdAt: string; updatedAt: string;
+}
+export interface Deployment {
+  id: string; projectId: string; source: DeploymentSource; status: DeploymentStatus;
+  commitSha?: string; branch?: string; framework: string; outputBytes?: number;
+  errorSummary?: string; queuedAt: string; startedAt?: string; finishedAt?: string; createdAt: string;
+}
+export interface Notification { id: string; type: string; title: string; body: string; read: boolean; createdAt: string; }
+export interface Usage { projects: number; projectsLimit: number; storageBytes: number; storageLimitBytes: number; deploymentsTotal: number; }
+export interface EnvVar { key: string; masked: string; updatedAt: string; }
+export interface GithubStatus { configured: boolean; installUrl?: string; }
+export interface GithubRepository {
+  id: string; installationId: string; githubRepoId: string; fullName: string;
+  defaultBranch: string; productionBranch: string; projectId?: string;
+}
+export interface ApiErrorBody { error: { code: string; message: string; requestId?: string } }
+export interface CreateProjectInput {
+  name: string; slug: string; framework: Framework; rootDir: string;
+  packageManager: PackageManager; nodeVersion: string; spaFallback: boolean;
+  githubRepoFullName?: string; productionBranch?: string;
+}
