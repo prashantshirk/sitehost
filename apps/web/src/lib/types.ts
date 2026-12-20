@@ -9,7 +9,7 @@ export interface User { id: string; email: string; name: string; role: Role; ema
 export interface Project {
   id: string; ownerId: string; name: string; slug: string; framework: Framework | string;
   rootDir: string; packageManager: PackageManager | string; nodeVersion: string; spaFallback: boolean;
-  status: ProjectStatus; storageBytes: number; productionUrl: string;
+  status: ProjectStatus; storageBytes: number; currentDeploymentId?: string; productionUrl: string;
   githubRepoFullName?: string; productionBranch?: string; createdAt: string; updatedAt: string;
 }
 export interface Deployment {
