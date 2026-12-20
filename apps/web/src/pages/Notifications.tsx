@@ -31,7 +31,7 @@ export default function Notifications() {
         : (
           <ul className="divide-y divide-border rounded-md border border-border bg-card">
             {data.map((n) => (
-              <li key={n.id} className={`px-5 py-4 ${n.read ? '' : 'bg-green-500/10/40'}`}>
+              <li key={n.id} className={`px-5 py-4 ${n.read ? '' : 'bg-green-500/10'}`}>
                 <div className="flex flex-wrap items-start gap-3">
                   {!n.read && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-foreground" aria-label="Unread" />}
                   <div className="min-w-0 flex-1">

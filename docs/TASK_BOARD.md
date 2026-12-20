@@ -13,8 +13,8 @@
 | T9 | Go tests + e2e + PG migration verification | lead | done |
 | T10 | Frontend build/typecheck | frontend agent + lead | done |
 | T11 | Independent security/code review + fixes | reviewer agent + lead | done |
-| T12 | Secret scan, README, commit | lead | pending |
-| T13 | GitHub repo create+push (private, sitehost only, no workflows) | lead | pending |
+| T12 | Secret scan, README, commit | lead | done |
+| T13 | GitHub repo create+push (private, sitehost only, no workflows) | lead | done a699870 |
 
 Acceptance: see master prompt §16 definition of done. Anything not verifiable locally
 (real Supabase OAuth, GitHub App install, Cloudflare, Datadog entitlement, Brevo limits)

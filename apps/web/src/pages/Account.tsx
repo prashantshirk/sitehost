@@ -6,7 +6,8 @@ import { useState } from 'react';
 import { api, errorMessage } from '../lib/api';
 
 export default function Account() {
-  const { user, supabaseMode, signOut } = useAuth();
+  const { user, supabaseMode, signOut, linkIdentity, resendVerification } = useAuth();
+  const [notice, setNotice] = useState<string | null>(null);
   const navigate = useNavigate();
   const [error, setError] = useState<string | null>(null);
   if (!user) return null;
@@ -14,8 +15,6 @@ export default function Account() {
   const deleteAccount = async () => {
     setError(null);
     try {
-      // Soft-delete endpoint; backend contract has no dedicated route yet,
-      // so this calls DELETE /api/me and surfaces the API error if unsupported.
       await api('/api/me', { method: 'DELETE' });
       await signOut();
       navigate('/login');
@@ -27,10 +26,20 @@ export default function Account() {
       <PageHeader title="Account" description="Your SiteHost profile and sign-in." />
       {!user.emailVerified && (
         <p className="mb-4 rounded-md bg-amber-500/10 px-3 py-2 text-sm text-amber-700 dark:text-amber-400 ring-1 ring-inset ring-amber-600/20" role="alert">
-          Your email address is not verified yet. Check your inbox for the verification link — some actions may be limited until you verify.
+          Your email address is not verified yet. Deployments are blocked until you verify.{' '}
+          {supabaseMode && (
+            <button type="button" className="font-medium underline"
+              onClick={async () => {
+                try { await resendVerification(user.email); setNotice('Verification email resent.'); }
+                catch (e) { setError(errorMessage(e)); }
+              }}>
+              Resend verification email
+            </button>
+          )}
         </p>
       )}
       {error && <p className="mb-4 text-sm text-red-600 dark:text-red-400" role="alert">{error}</p>}
+      {notice && <p className="mb-4 text-sm" role="status">{notice}</p>}
       <div className="grid max-w-3xl gap-4">
         <section className={cardCls} aria-label="Profile">
           <h2 className="font-semibold">Profile</h2>
@@ -50,6 +59,18 @@ export default function Account() {
               ? 'Email/password, Google and GitHub sign-in are managed by Supabase Auth. Signing in with the same verified email links to this same SiteHost account.'
               : 'Local dev mode: you signed in through the local API. Configure Supabase Auth to enable email/password, Google and GitHub sign-in.'}
           </p>
+          {supabaseMode && (
+            <div className="mt-4 flex flex-wrap gap-2">
+              <button type="button" className={btnSecondary}
+                onClick={async () => { try { await linkIdentity('google'); } catch (e) { setError(errorMessage(e)); } }}>
+                Link Google
+              </button>
+              <button type="button" className={btnSecondary}
+                onClick={async () => { try { await linkIdentity('github'); } catch (e) { setError(errorMessage(e)); } }}>
+                Link GitHub
+              </button>
+            </div>
+          )}
           <button type="button" className={`${btnSecondary} mt-4`}
             onClick={async () => { await signOut(); navigate('/login'); }}>
             Sign out

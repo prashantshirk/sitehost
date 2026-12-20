@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { endpoints, errorMessage } from '../lib/api';
 import { formatBytes, formatDate } from '../lib/format';
-import type { Project } from '../lib/types';
+import type { Framework, PackageManager, Project } from '../lib/types';
 import {
   btnDanger, btnPrimary, btnSecondary, cardCls, ConfirmButton, DeploymentRow, EmptyState,
   ErrorState, inputCls, labelCls, ProjectChip, Spinner, useAsync,
@@ -66,7 +66,14 @@ export default function ProjectDetail() {
             <button type="button" disabled={busy} className={btnPrimary} onClick={() => act(() => endpoints.resumeProject(id))}>Resume</button>
           )}
           {p.status === 'deleted' && (
-            <button type="button" disabled={busy} className={btnPrimary} onClick={() => act(() => endpoints.restoreProject(id))}>Restore</button>
+            <>
+              <button type="button" disabled={busy} className={btnPrimary} onClick={() => act(() => endpoints.restoreProject(id))}>Restore</button>
+              <ConfirmButton label="Delete permanently" confirmLabel="Yes, permanently delete" className={btnDanger} disabled={busy}
+                onConfirm={async () => {
+                  try { await endpoints.deleteProjectPermanently(id); navigate('/projects'); }
+                  catch (e) { setActionError(errorMessage(e)); }
+                }} />
+            </>
           )}
           {p.status !== 'deleted' && (
             <ConfirmButton label="Delete" confirmLabel="Yes, delete project" disabled={busy}
@@ -102,6 +109,56 @@ export default function ProjectDetail() {
               </div>
             ))}
           </dl>
+          <form className="mt-5 space-y-3 border-t border-border pt-4" onSubmit={async (e) => {
+            e.preventDefault();
+            const fd = new FormData(e.currentTarget);
+            await act(() => endpoints.updateProject(id, {
+              name: String(fd.get('name') ?? p.name),
+              framework: String(fd.get('framework')) as Framework,
+              rootDir: String(fd.get('rootDir') ?? '.'),
+              packageManager: String(fd.get('packageManager')) as PackageManager,
+              nodeVersion: String(fd.get('nodeVersion')) as string,
+              spaFallback: fd.get('spaFallback') === 'on',
+            }));
+            toast('Settings saved');
+          }}>
+            <div>
+              <label htmlFor="edit-name" className={labelCls}>Name</label>
+              <input id="edit-name" name="name" className={inputCls} defaultValue={p.name} required />
+            </div>
+            <div>
+              <label htmlFor="edit-framework" className={labelCls}>Framework preset</label>
+              <select id="edit-framework" name="framework" className={inputCls} defaultValue={p.framework}>
+                {['plain', 'react-vite', 'vue-vite', 'svelte-vite', 'astro', 'angular'].map((f) => (
+                  <option key={f} value={f}>{f}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="edit-root" className={labelCls}>Root directory</label>
+              <input id="edit-root" name="rootDir" className={`${inputCls} font-mono`} defaultValue={p.rootDir} />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="edit-pm" className={labelCls}>Package manager</label>
+                <select id="edit-pm" name="packageManager" className={inputCls} defaultValue={p.packageManager}>
+                  {['npm', 'pnpm', 'yarn'].map((f) => <option key={f} value={f}>{f}</option>)}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="edit-node" className={labelCls}>Node</label>
+                <select id="edit-node" name="nodeVersion" className={inputCls} defaultValue={p.nodeVersion}>
+                  {['20', '22'].map((f) => <option key={f} value={f}>{f}</option>)}
+                </select>
+              </div>
+            </div>
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" name="spaFallback" defaultChecked={p.spaFallback} />
+              SPA fallback
+            </label>
+            <button type="submit" disabled={busy} className={btnSecondary}>Save settings</button>
+            <p className="text-xs text-muted-foreground">Slug <span className="font-mono">{p.slug}</span> is immutable.</p>
+          </form>
         </section>
 
         <section className={`${cardCls} lg:col-span-2`} aria-label="Deploy">
@@ -150,7 +207,7 @@ export default function ProjectDetail() {
           <div>
             <label htmlFor="env-key" className={labelCls}>Key</label>
             <input id="env-key" className={`${inputCls} font-mono`} value={envKey} required
-              pattern="[A-Za-z_][A-Za-z0-9_]*" title="Letters, numbers and underscores; must not start with a number."
+              pattern="[A-Z_][A-Z0-9_]*" title="Letters, numbers and underscores; must not start with a number."
               placeholder="API_URL" onChange={(e) => setEnvKey(e.target.value)} />
           </div>
           <div>

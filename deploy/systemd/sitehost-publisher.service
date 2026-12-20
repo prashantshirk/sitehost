@@ -15,7 +15,7 @@ Group=sitehost
 WorkingDirectory=/opt/sitehost
 ExecStart=/opt/sitehost/bin/sitehost-publisher
 # All secrets/config live here (root:sitehost 0640), never in the unit file.
-EnvironmentFile=/etc/sitehost/sitehost.env
+EnvironmentFile=/etc/platform/platform.env
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=30s

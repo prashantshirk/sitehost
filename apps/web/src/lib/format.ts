@@ -1,5 +1,5 @@
 export function formatBytes(bytes?: number | null): string {
-  if (bytes === undefined || bytes === null) return '—';
+  if (bytes === undefined || bytes === null || !Number.isFinite(bytes) || bytes < 0) return '—';
   if (bytes < 1024) return `${bytes} B`;
   const units = ['KB', 'MB', 'GB', 'TB'];
   let v = bytes / 1024; let i = 0;

@@ -10,16 +10,17 @@ import {
 export default function Admin() {
   const [actionError, setActionError] = useState<string | null>(null);
   const { data, error, loading, reload } = useAsync(async () => {
-    const [overview, users, projects, deployments] = await Promise.all([
+    const [overview, users, projects, deployments, audit] = await Promise.all([
       endpoints.adminOverview(), endpoints.adminUsers(),
       endpoints.adminProjects(), endpoints.adminDeployments(),
+      endpoints.adminAudit().catch(() => []),
     ]);
-    return { overview, users, projects, deployments };
+    return { overview, users, projects, deployments, audit };
   });
 
   if (loading) return <Spinner label="Loading admin…" />;
   if (error || !data) return <ErrorState message={error ?? 'No data.'} onRetry={reload} />;
-  const { overview, users, projects, deployments } = data;
+  const { overview, users, projects, deployments, audit } = data;
 
   const stats: [string, string][] = [
     ['Users', String(overview.users ?? users.length)],
@@ -86,6 +87,20 @@ export default function Admin() {
                 <span className="font-mono text-xs text-muted-foreground">{p.slug}</span>
                 <ProjectChip status={p.status} />
                 <span className="text-xs text-muted-foreground">{formatBytes(p.storageBytes)}</span>
+                <form className="flex items-center gap-1.5" onSubmit={async (e) => {
+                  e.preventDefault();
+                  const fd = new FormData(e.currentTarget);
+                  const mb = String(fd.get('quotaMb') ?? '').trim();
+                  try {
+                    await endpoints.adminSetQuota(p.id, mb === '' ? null : Math.round(Number(mb) * 1024 * 1024));
+                    reload();
+                  } catch (err) { setActionError(errorMessage(err)); }
+                }}>
+                  <label className="sr-only" htmlFor={`quota-${p.id}`}>Quota override MB for {p.slug}</label>
+                  <input id={`quota-${p.id}`} name="quotaMb" type="number" min="1" placeholder="Quota MB"
+                    className="h-8 w-24 rounded-md border border-input bg-background px-2 text-sm" />
+                  <button type="submit" className={btnSecondary}>Set quota</button>
+                </form>
                 <span className="ml-auto">
                   {p.status === 'suspended' ? (
                     <button type="button" className={btnSecondary} onClick={() => toggleSuspend(p.id, true)}>Unsuspend</button>
@@ -104,7 +119,33 @@ export default function Admin() {
         <h2 className="border-b border-border px-5 py-4 font-semibold">Recent deployments</h2>
         {deployments.length === 0 ? <div className="p-5"><EmptyState title="No deployments" /></div> : (
           <ul className="divide-y divide-border">
-            {deployments.slice(0, 20).map((d) => <DeploymentRow key={d.id} d={d} showProject />)}
+            {deployments.slice(0, 20).map((d) => (
+              <li key={d.id} className="flex items-center gap-3 pr-5">
+                <div className="min-w-0 flex-1"><DeploymentRow d={d} showProject /></div>
+                {['queued', 'building', 'publishing'].includes(d.status) && (
+                  <ConfirmButton label="Cancel" confirmLabel="Yes, cancel" className={btnDanger}
+                    onConfirm={async () => {
+                      try { await endpoints.adminCancelDeployment(d.id); reload(); }
+                      catch (e) { setActionError(errorMessage(e)); }
+                    }} />
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section className="mt-4 rounded-md border border-border bg-card" aria-label="Audit log">
+        <h2 className="border-b border-border px-5 py-4 font-semibold">Recent audit events</h2>
+        {audit.length === 0 ? <div className="p-5"><EmptyState title="No audit events" /></div> : (
+          <ul className="divide-y divide-border text-sm">
+            {audit.slice(0, 20).map((a, i) => (
+              <li key={i} className="flex flex-wrap gap-x-4 px-5 py-3">
+                <span className="font-mono text-xs">{String(a.action ?? '')}</span>
+                <span className="text-muted-foreground">{String(a.targetType ?? '')} {String(a.targetId ?? '')}</span>
+                <span className="ml-auto text-xs text-muted-foreground">{a.createdAt ? formatDate(String(a.createdAt)) : ''}</span>
+              </li>
+            ))}
           </ul>
         )}
       </section>

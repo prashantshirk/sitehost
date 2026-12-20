@@ -18,11 +18,11 @@ export interface Deployment {
   errorSummary?: string; queuedAt: string; startedAt?: string; finishedAt?: string; createdAt: string;
 }
 export interface Notification { id: string; type: string; title: string; body: string; read: boolean; createdAt: string; }
-export interface Usage { projects: number; projectsLimit: number; storageBytes: number; storageLimitBytes: number; deploymentsTotal: number; }
+export interface Usage { projects: number; projectsLimit: number; storageBytes: number; storageLimitBytes: number; deploymentsTotal: number; queuedJobs?: number; bandwidthBytes?: number; bandwidthMeasured?: boolean; }
 export interface EnvVar { key: string; masked: string; updatedAt: string; }
 export interface GithubStatus { configured: boolean; installUrl?: string; }
 export interface GithubRepository {
-  id: string; installationId: string; githubRepoId: string; fullName: string;
+  id: string; installationId: string; githubRepoId: number; fullName: string;
   defaultBranch: string; productionBranch: string; projectId?: string;
 }
 export interface CreateProjectInput {

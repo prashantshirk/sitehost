@@ -85,6 +85,7 @@ var reservedSlugs = map[string]bool{
 	"ftp": true, "ns1": true, "ns2": true, "status": true, "docs": true,
 	"support": true, "blog": true, "cdn": true, "assets": true, "static": true,
 	"platform": true, "dashboard": true, "auth": true, "login": true,
+	"publish": true, "builder": true, "webhook": true, "oauth": true, "sites": true,
 }
 
 func ValidateSlug(slug string) error {
@@ -132,25 +133,26 @@ type Profile struct {
 }
 
 type Project struct {
-	ID                  string     `json:"id"`
-	OwnerID             string     `json:"ownerId"`
-	Name                string     `json:"name"`
-	Slug                string     `json:"slug"`
-	Framework           Framework  `json:"framework"`
-	RootDir             string     `json:"rootDir"`
-	PackageManager      string     `json:"packageManager"`
-	NodeVersion         string     `json:"nodeVersion"`
-	SPAFallback         bool       `json:"spaFallback"`
-	Status              string     `json:"status"` // active|paused|deleted|suspended
-	StorageBytes        int64      `json:"storageBytes"`
-	CurrentDeploymentID string     `json:"currentDeploymentId,omitempty"`
-	GithubRepoID        string     `json:"githubRepoId,omitempty"`
-	GithubRepoFullName  string     `json:"githubRepoFullName,omitempty"`
-	ProductionBranch    string     `json:"productionBranch,omitempty"`
-	ProductionURL       string     `json:"productionUrl,omitempty"`
-	DeletedAt           *time.Time `json:"deletedAt,omitempty"`
-	CreatedAt           time.Time  `json:"createdAt"`
-	UpdatedAt           time.Time  `json:"updatedAt"`
+	ID                   string     `json:"id"`
+	OwnerID              string     `json:"ownerId"`
+	Name                 string     `json:"name"`
+	Slug                 string     `json:"slug"`
+	Framework            Framework  `json:"framework"`
+	RootDir              string     `json:"rootDir"`
+	PackageManager       string     `json:"packageManager"`
+	NodeVersion          string     `json:"nodeVersion"`
+	SPAFallback          bool       `json:"spaFallback"`
+	Status               string     `json:"status"` // active|paused|deleted|suspended
+	StorageBytes         int64      `json:"storageBytes"`
+	QuotaStorageOverride *int64     `json:"quotaStorageBytesOverride,omitempty"`
+	CurrentDeploymentID  string     `json:"currentDeploymentId,omitempty"`
+	GithubRepoID         string     `json:"githubRepoId,omitempty"`
+	GithubRepoFullName   string     `json:"githubRepoFullName,omitempty"`
+	ProductionBranch     string     `json:"productionBranch,omitempty"`
+	ProductionURL        string     `json:"productionUrl,omitempty"`
+	DeletedAt            *time.Time `json:"deletedAt,omitempty"`
+	CreatedAt            time.Time  `json:"createdAt"`
+	UpdatedAt            time.Time  `json:"updatedAt"`
 }
 
 type Deployment struct {
@@ -283,4 +285,19 @@ type Usage struct {
 	StorageLimitBytes int64 `json:"storageLimitBytes"`
 	DeploymentsTotal  int   `json:"deploymentsTotal"`
 	QueuedJobs        int   `json:"queuedJobs"`
+	// BandwidthBytes is measured bytes served by the publisher for this
+	// account's sites (not an estimate). In production nginx serves
+	// traffic, so this counts publisher-served bytes only until nginx
+	// log aggregation is wired; BandwidthMeasured says whether the
+	// publisher answered at all.
+	BandwidthBytes    int64 `json:"bandwidthBytes"`
+	BandwidthMeasured bool  `json:"bandwidthMeasured"`
+}
+
+// OutputLimit is the per-project output cap, honoring admin override.
+func (p *Project) OutputLimit() int64 {
+	if p.QuotaStorageOverride != nil && *p.QuotaStorageOverride > 0 {
+		return *p.QuotaStorageOverride
+	}
+	return MaxOutputBytes
 }

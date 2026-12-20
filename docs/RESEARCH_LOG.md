@@ -162,3 +162,14 @@ production accounts from this workspace (local-only boundary).
   and publisher (receipt): 25 MB compressed / 100 MiB extracted /
   2000 files, symlink/hardlink/duplicate rejection, containment check
   on every resolved path, validate-all-entries before writing.
+
+## Free-tier verification 2026-12-20
+- Supabase Free: 2 active projects, 500 MB DB/project, 50k MAU, 5 GB egress,
+  pauses after ~1 week inactivity, no backups, built-in auth email ~2/hour
+  team-only (custom SMTP/Brevo required for public registration).
+- GitHub Actions private builder repo: GitHub Free includes $12/month
+  compute = ~2,000 standard Linux minutes; blocks when spent without a
+  payment method. At ~5 min/build that is ~400 builds/month ceiling.
+- Implication: Rs0 target holds at small scale; Supabase pausing and
+  Actions allowance are the first ceilings. Owner must verify account
+  entitlements before launch (COST-01 remains owner-blocked).

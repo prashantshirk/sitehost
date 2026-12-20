@@ -30,8 +30,7 @@
 #     the platform API after OIDC verification, bound to deployment_id +
 #     project_slug + output SHA-256. The publisher re-validates everything.
 #
-# Before production: pin every action below to a full commit SHA
-# (currently pinned to major versions for readability).
+# Every action below is pinned to a full commit SHA; scripts/check-consistency.mjs enforces it.
 # =============================================================================
 
 name: SiteHost build and publish
@@ -114,6 +113,8 @@ jobs:
     name: Prepare source
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      script_hash: ${{ steps.script-hash.outputs.hash }}
     permissions:
       contents: read
       id-token: write # OIDC to platform API; this job only
@@ -128,10 +129,18 @@ jobs:
       INSTALLATION_ID: ${{ inputs.installation_id }}
     steps:
       - name: Check out SiteHost builder scripts
-        uses: actions/checkout@v4 # TODO(owner): pin to full SHA before production
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: _sitehost_builder
           persist-credentials: false
+
+      - name: Hash builder scripts (build job verifies before executing)
+        id: script-hash
+        shell: bash
+        run: |
+          set -euo pipefail
+          hash="$(cat _sitehost_builder/builder/scripts/*.mjs _sitehost_builder/builder/scripts/*.py | sha256sum | awk '{print $1}')"
+          echo "hash=${hash}" >> "$GITHUB_OUTPUT"
 
       - name: Validate inputs and configuration
         shell: bash
@@ -233,7 +242,7 @@ jobs:
           [ -d "$root_real" ] || { echo "::error::root_dir not found in source"; exit 1; }
 
       - name: Upload source bundle for build job
-        uses: actions/upload-artifact@v4 # TODO(owner): pin to full SHA
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: sitehost-source
           path: |
@@ -259,24 +268,36 @@ jobs:
       FRAMEWORK: ${{ inputs.framework }}
       ROOT_DIR: ${{ inputs.root_dir }}
       PACKAGE_MANAGER: ${{ inputs.package_manager }}
+      EXPECTED_SCRIPT_HASH: ${{ needs.prepare.outputs.script_hash }}
     steps:
       - name: Check out SiteHost builder scripts
-        uses: actions/checkout@v4 # TODO(owner): pin to full SHA before production
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: _sitehost_builder
           persist-credentials: false
 
       - name: Download source bundle
-        uses: actions/download-artifact@v4 # TODO(owner): pin to full SHA
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: sitehost-source
           path: _work
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4 # TODO(owner): pin to full SHA
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: ${{ inputs.node_version }}
           # No dependency cache: cross-tenant cache poisoning risk.
+
+      - name: Seal builder scripts outside customer-writable tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Customer install/build scripts run later in this workspace and
+          # could rewrite _sitehost_builder. Copy trusted scripts to
+          # RUNNER_TEMP first; post-build steps execute only the sealed copy.
+          mkdir -p "$RUNNER_TEMP/sitehost-scripts"
+          cp _sitehost_builder/builder/scripts/*.mjs _sitehost_builder/builder/scripts/*.py "$RUNNER_TEMP/sitehost-scripts/"
+          chmod -R a-w "$RUNNER_TEMP/sitehost-scripts"
 
       - name: Build with fixed preset commands
         shell: bash
@@ -323,7 +344,13 @@ jobs:
             (cd "$root_real" && "${build_cmd[@]}")
           fi
 
-          output_dir="$(node _sitehost_builder/builder/scripts/preset-commands.mjs \
+          # Customer code ran as this user; verify sealed scripts against
+          # the hash from the prepare job (job outputs cannot be forged by
+          # build scripts) before executing them again.
+          actual_hash="$(cat "$RUNNER_TEMP/sitehost-scripts/"*.mjs "$RUNNER_TEMP/sitehost-scripts/"*.py | sha256sum | awk '{print $1}')"
+          [ "$actual_hash" = "$EXPECTED_SCRIPT_HASH" ] \
+            || { echo "::error::builder scripts were modified during build"; exit 1; }
+          output_dir="$(node "$RUNNER_TEMP/sitehost-scripts/preset-commands.mjs" \
             --preset "$FRAMEWORK" --package-manager "$PACKAGE_MANAGER" \
             --root "$root_real" --resolve-output)"
           mkdir -p staged-output
@@ -337,13 +364,13 @@ jobs:
             cp -a "${output_dir}/." staged-output/
           fi
 
-          node _sitehost_builder/builder/scripts/validate-output.mjs staged-output
+          node "$RUNNER_TEMP/sitehost-scripts/validate-output.mjs" staged-output
           (cd staged-output && zip -qr ../output.zip .)
           sha256sum output.zip | awk '{print $1}' > output.sha256
           echo "Output: $(cat output.sha256) ($(stat -c%s output.zip) bytes)"
 
       - name: Upload built output
-        uses: actions/upload-artifact@v4 # TODO(owner): pin to full SHA
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: sitehost-output
           path: |
@@ -376,14 +403,14 @@ jobs:
     steps:
       - name: Check out SiteHost builder scripts
         if: needs.build.result == 'success'
-        uses: actions/checkout@v4 # TODO(owner): pin to full SHA before production
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: _sitehost_builder
           persist-credentials: false
 
       - name: Download built output
         if: needs.build.result == 'success'
-        uses: actions/download-artifact@v4 # TODO(owner): pin to full SHA
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: sitehost-output
           path: _publish
@@ -411,11 +438,13 @@ jobs:
           # Fresh token, bound by the platform to this deployment + slug +
           # output hash, minutes-lived, single-purpose. Not reusable for
           # another deployment or a different artifact.
+          output_bytes="$(stat -c%s output.zip)"
           jq -n --arg deployment_id "$DEPLOYMENT_ID" \
                 --arg project_slug "$PROJECT_SLUG" \
                 --arg output_sha256 "$actual_sha" \
+                --argjson output_bytes "$output_bytes" \
             '{deployment_id:$deployment_id, project_slug:$project_slug,
-              output_sha256:$output_sha256}' > token-request.json
+              output_sha256:$output_sha256, output_bytes:$output_bytes}' > token-request.json
           curl -fsS -X POST "${PLATFORM_API_URL}/api/builder/publish-token" \
             -H "Authorization: Bearer ${oidc_token}" \
             -H "Content-Type: application/json" \

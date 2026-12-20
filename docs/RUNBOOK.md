@@ -35,21 +35,27 @@ Do in this order; each step verified before the next. Templates live in
    "unverified" item in RESEARCH_LOG.md against the real dashboards.
 2. **VM1 (serving):** nginx + publisher + cloudflared; release tree and
    hostname map dirs with correct ownership/permissions; NTP on.
-3. **VM2 (control plane):** API + queue; secrets via env files with
-   `0600` perms (Supabase keys, GitHub App private key, webhook
+3. **VM2 (control plane):** API + queue; secrets via env files
+   (`/etc/platform/platform.env`, root:sitehost `0640`) (Supabase keys, GitHub App private key, webhook
    secret, publisher HMAC key, env-var encryption key); NTP on.
    `PLATFORM_ENV` must be production (local builder refuses to start).
 4. **Database:** apply migrations + RLS to Supabase Postgres; run
    pgx store tests against it (or a staging project) before real users.
 5. **Cloudflare:** wildcard DNS → tunnel → VM1; confirm Universal SSL
-   covers `<slug>.<domain>`; API/dashboard hostnames → VM2.
+   covers `<slug>.<domain>`; API/dashboard hostnames → VM2; dedicated
+   `publish.<domain>` tunnel hostname → VM1 publisher (the only publisher
+   route; HMAC-token authenticated, slug `publish` is reserved).
 6. **Builder:** private `sitehost-builder` repo per builder/README.md
-   checklist (copy workflow+scripts, pin action SHAs, set
+   checklist (copy workflow+scripts — actions already SHA-pinned — set
    `PLATFORM_API_URL` variable, branch protection, spending limit).
-7. **OIDC trust:** configure API claim checks (repo + workflow_ref +
+7. **GitHub installations:** personal installations bind to the caller's
+   verified GitHub identity; organization installations are claimed via
+   OAuth (`GITHUB_APP_CLIENT_ID`/`GITHUB_APP_CLIENT_SECRET` on VM2,
+   `POST /api/github/installations/oauth`).
+8. **OIDC trust:** configure API claim checks (repo + workflow_ref +
    audience); dispatch one test deployment of your own plain site;
    confirm logs contain no tokens and the site serves over HTTPS.
-8. **Backups/alerts:** back up VM1 release tree + hostname map and VM2
+9. **Backups/alerts:** back up VM1 release tree + hostname map and VM2
    config/secrets (offline copy of encryption/HMAC keys); disk, uptime,
    and Actions-spend alerts. Restore drill before public launch.
 
@@ -60,7 +66,7 @@ Expected behaviour: published sites keep serving from VM1; dashboard,
 logins, new deploys, rollbacks, and webhooks are unavailable. Do not
 "fix" by pointing serving at VM2. Restore VM2 (systemd service, env
 files, DB connectivity), then check the queue: deployments stuck in
-queued/building past their timeout are marked failed by the sweeper;
+queued/building past their timeout are marked failed by the stale-job recovery;
 users redeploy. Verify a fresh test deployment end-to-end.
 
 ### Failed deployment
@@ -76,8 +82,8 @@ output. Fix is user-side (source/preset/root_dir) or platform-side
 Symptoms: deployments queued/building far beyond 5+15+5 min builder
 budget. Check: is a builder run actually active in the builder repo?
 Did prepare/build fail without the failure callback (publish job
-reports best-effort)? Is the API sweeper running? Actions: cancel a
-hung builder run in GitHub (owner action), let the sweeper fail the
+reports best-effort)? Is the API stale-job recovery running? Actions: cancel a
+hung builder run in GitHub (owner action), let the stale-job recovery fail the
 deployment, confirm the queue advances to the next deployment. Never
 run two builds concurrently to "catch up" — concurrency 1 is a cost
 and safety control.

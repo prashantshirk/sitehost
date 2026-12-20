@@ -9,7 +9,9 @@ interface AuthState {
   supabaseMode: boolean;
   devLogin: (email: string, name: string) => Promise<void>;
   signIn: (email: string, password: string) => Promise<void>;
-  signUp: (email: string, password: string, name: string) => Promise<string>;
+  signUp: (email: string, password: string, name: string, captchaToken?: string) => Promise<string>;
+  linkIdentity: (provider: 'google' | 'github') => Promise<void>;
+  resendVerification: (email: string) => Promise<void>;
   oauth: (provider: 'google' | 'github') => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
   signOut: () => Promise<void>;
@@ -69,11 +71,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await fetchMe();
   }, [fetchMe]);
 
-  const signUp = useCallback(async (email: string, password: string, name: string) => {
+  const signUp = useCallback(async (email: string, password: string, name: string, captchaToken?: string) => {
     if (!supabase) throw new Error('Supabase is not configured.');
     const { data, error } = await supabase.auth.signUp({
       email, password,
-      options: { data: { name }, emailRedirectTo: `${window.location.origin}/login` },
+      options: { data: { name }, emailRedirectTo: `${window.location.origin}/login`, captchaToken },
     });
     if (error) throw error;
     if (data.session) {
@@ -95,8 +97,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const resetPassword = useCallback(async (email: string) => {
     if (!supabase) throw new Error('Supabase is not configured.');
     const { error } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: `${window.location.origin}/login`,
+      redirectTo: `${window.location.origin}/reset-password`,
     });
+    if (error) throw error;
+  }, []);
+
+  const linkIdentity = useCallback(async (provider: 'google' | 'github') => {
+    if (!supabase) throw new Error('Supabase is not configured.');
+    const { error } = await supabase.auth.linkIdentity({
+      provider, options: { redirectTo: `${window.location.origin}/account` },
+    });
+    if (error) throw error;
+  }, []);
+
+  const resendVerification = useCallback(async (email: string) => {
+    if (!supabase) throw new Error('Supabase is not configured.');
+    const { error } = await supabase.auth.resend({ type: 'signup', email });
     if (error) throw error;
   }, []);
 
@@ -110,7 +126,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   return (
     <Ctx.Provider value={{
       user, loading, supabaseMode: supabaseConfigured,
-      devLogin, signIn, signUp, oauth, resetPassword, signOut, refreshUser: fetchMe,
+      devLogin, signIn, signUp, oauth, resetPassword, linkIdentity, resendVerification, signOut, refreshUser: fetchMe,
     }}>
       {children}
     </Ctx.Provider>

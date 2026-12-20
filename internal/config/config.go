@@ -12,6 +12,8 @@ type Config struct {
 	PublisherAddr         string
 	PublisherURL          string
 	PublisherRoot         string
+	PublisherMapDir       string
+	NginxReloadCmd        string
 	DataDir               string
 	Domain                string // e.g. example.com ; local: localhost
 	DatabaseURL           string
@@ -28,6 +30,8 @@ type Config struct {
 	GithubBuilderRepo     string // owner/repo of private builder repo
 	GithubBuilderWorkflow string // build-and-publish.yml
 	GithubBuilderToken    string // token with actions:write on builder repo only (server-only)
+	GithubAppClientID     string // OAuth client id for org installation claiming
+	GithubAppClientSecret string
 	OIDCAudience          string
 	CORSOrigins           []string
 	WebDistDir            string
@@ -50,6 +54,8 @@ func Load() (*Config, error) {
 		PublisherAddr:         env("PUBLISHER_ADDR", "127.0.0.1:8090"),
 		PublisherURL:          env("PUBLISHER_URL", "http://localhost:8090"),
 		PublisherRoot:         env("PUBLISHER_ROOT", "./data/publisher"),
+		PublisherMapDir:       env("PUBLISHER_MAP_DIR", ""), // e.g. /etc/nginx/sitehost on VM1
+		NginxReloadCmd:        env("NGINX_RELOAD_CMD", ""),  // e.g. "nginx -s reload" (no shell)
 		DataDir:               env("DATA_DIR", "./data/api"),
 		Domain:                env("PLATFORM_DOMAIN", "localhost"),
 		DatabaseURL:           os.Getenv("DATABASE_URL"),
@@ -66,6 +72,8 @@ func Load() (*Config, error) {
 		GithubBuilderRepo:     os.Getenv("GITHUB_BUILDER_REPO"),
 		GithubBuilderWorkflow: env("GITHUB_BUILDER_WORKFLOW", "build-and-publish.yml"),
 		GithubBuilderToken:    os.Getenv("GITHUB_BUILDER_TOKEN"),
+		GithubAppClientID:     os.Getenv("GITHUB_APP_CLIENT_ID"),
+		GithubAppClientSecret: os.Getenv("GITHUB_APP_CLIENT_SECRET"),
 		OIDCAudience:          env("OIDC_AUDIENCE", "sitehost-platform-api"),
 		WebDistDir:            env("WEB_DIST_DIR", "apps/web/dist"),
 	}
@@ -88,6 +96,9 @@ func Load() (*Config, error) {
 	if c.Env != "local" && c.Env != "production" {
 		return nil, fmt.Errorf("PLATFORM_ENV must be local or production")
 	}
+	if c.Env == "production" && (c.PublisherHMACKey == "local-publisher-hmac-change-me" || len(c.PublisherHMACKey) < 32) {
+		return nil, fmt.Errorf("PUBLISHER_HMAC_KEY must be set to a strong value in production")
+	}
 	if c.Env == "production" && os.Getenv("SITEHOST_ROLE") != "publisher" {
 		// Fail closed: no dev defaults in production.
 		if c.DatabaseURL == "" {
@@ -95,9 +106,6 @@ func Load() (*Config, error) {
 		}
 		if c.GithubBuilderRepo == "" {
 			return nil, fmt.Errorf("GITHUB_BUILDER_REPO is required in production (builder OIDC trust)")
-		}
-		if c.PublisherHMACKey == "local-publisher-hmac-change-me" || len(c.PublisherHMACKey) < 32 {
-			return nil, fmt.Errorf("PUBLISHER_HMAC_KEY must be set to a strong value in production")
 		}
 		if os.Getenv("SITEHOST_ROLE") != "publisher" && c.SupabaseURL == "" && c.SupabaseJWTSecret == "" {
 			return nil, fmt.Errorf("SUPABASE_URL (JWKS) or SUPABASE_JWT_SECRET is required in production")

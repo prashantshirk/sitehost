@@ -267,14 +267,28 @@ func ZipDir(srcDir, outPath string) (*Stats, error) {
 }
 
 // DirStats returns file count and total bytes of regular files under dir.
-func DirStats(dir string) (*Stats, error) {
+// DirStats is strict: symlinks in build output are rejected.
+func DirStats(dir string) (*Stats, error) { return dirStats(dir, false) }
+
+// DirStatsLenient is for storage accounting of already-published
+// releases: symlinks count their target size instead of zeroing.
+func DirStatsLenient(dir string) (*Stats, error) { return dirStats(dir, true) }
+
+func dirStats(dir string, lenient bool) (*Stats, error) {
 	stats := &Stats{}
 	err := filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("symlink in output: %s", p)
+			if !lenient {
+				return fmt.Errorf("symlink in output: %s", p)
+			}
+			if info, err := os.Stat(p); err == nil && !info.IsDir() {
+				stats.Files++
+				stats.Bytes += info.Size()
+			}
+			return nil
 		}
 		if d.IsDir() {
 			return nil

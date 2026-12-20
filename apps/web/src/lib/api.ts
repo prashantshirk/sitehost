@@ -58,6 +58,7 @@ export const endpoints = {
   updateProject: (id: string, patch: Partial<CreateProjectInput>) =>
     api<Project>(`/api/projects/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   deleteProject: (id: string) => api<Project>(`/api/projects/${id}`, { method: 'DELETE' }),
+  deleteProjectPermanently: (id: string) => api(`/api/projects/${id}?permanent=true`, { method: 'DELETE' }),
   pauseProject: (id: string) => post<Project>(`/api/projects/${id}/pause`),
   resumeProject: (id: string) => post<Project>(`/api/projects/${id}/resume`),
   restoreProject: (id: string) => post<Project>(`/api/projects/${id}/restore`),
@@ -83,6 +84,10 @@ export const endpoints = {
   adminDeployments: () => api<Deployment[]>('/api/admin/deployments'),
   suspendProject: (id: string) => post<Project>(`/api/admin/projects/${id}/suspend`),
   unsuspendProject: (id: string) => post<Project>(`/api/admin/projects/${id}/unsuspend`),
+  adminSetQuota: (id: string, quotaStorageBytes: number | null) =>
+    post<Project>(`/api/admin/projects/${id}/quota`, { quotaStorageBytes }),
+  adminCancelDeployment: (id: string) => post(`/api/admin/deployments/${id}/cancel`),
+  adminAudit: () => api<Array<Record<string, unknown>>>('/api/admin/audit'),
 };
 
 /** ZIP upload with real progress via XHR (fetch has no upload progress). */

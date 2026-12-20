@@ -74,8 +74,14 @@ var tokenPatterns = []*regexp.Regexp{
 // Redact removes known secret values and token-shaped strings from log lines.
 func Redact(s string, known ...string) string {
 	for _, k := range known {
-		if len(k) >= 6 {
+		if len(k) >= 12 {
 			s = strings.ReplaceAll(s, k, "[REDACTED]")
+		} else if len(k) >= 4 {
+			// Short values: redact standalone occurrences only, so a value
+			// like "production" does not mangle ordinary log prose, while
+			// an echoed PIN still gets redacted.
+			re := regexp.MustCompile(`(?<![A-Za-z0-9])` + regexp.QuoteMeta(k) + `(?![A-Za-z0-9])`)
+			s = re.ReplaceAllString(s, "[REDACTED]")
 		}
 	}
 	for _, re := range tokenPatterns {

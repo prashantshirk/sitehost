@@ -292,6 +292,11 @@ func (m *Memory) RecoverStaleJobs(_ context.Context) (int, error) {
 			j.State = "queued"
 			j.LockedAt = nil
 			j.LockedBy = ""
+			// Reset deployment too, else processJob cancels non-queued.
+			if d, ok := m.deployments[j.DeploymentID]; ok && !d.Terminal() {
+				d.Status = "queued"
+				d.StartedAt = nil
+			}
 			n++
 		}
 	}
@@ -445,6 +450,12 @@ func (m *Memory) UpsertRepository(_ context.Context, r *domain.GithubRepository)
 			}
 			r.ID = existing.ID
 			r.CreatedAt = existing.CreatedAt
+			if r.ProjectID == "" {
+				r.ProjectID = existing.ProjectID
+			}
+			if existing.ProductionBranch != "" {
+				r.ProductionBranch = existing.ProductionBranch
+			}
 		}
 	}
 	c := *r

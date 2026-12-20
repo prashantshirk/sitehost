@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { endpoints, errorMessage, streamLogs } from '../lib/api';
 import { formatBytes, formatDate, formatDuration } from '../lib/format';
@@ -39,49 +39,54 @@ function Timeline({ d }: { d: Deployment }) {
 export default function DeploymentDetail() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
-  const [lines, setLines] = useState<string[]>([]);
-  const [logError, setLogError] = useState<string | null>(null);
+  // Log state tagged with deployment id; switching deployments derives
+  // empty lines instead of resetting state inside the effect.
+  const [logState, setLogState] = useState<{ id: string; lines: string[]; error: string | null }>(
+    { id: '', lines: [], error: null });
+  const lines = useMemo(() => (logState.id === id ? logState.lines : []), [logState, id]);
+  const logError = logState.id === id ? logState.error : null;
   const [streaming, setStreaming] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const logRef = useRef<HTMLPreElement>(null);
 
   const deployment = useAsync(() => endpoints.deployment(id), [id]);
+  const reloadDeployment = deployment.reload;
   const status = deployment.data?.status;
   const active = status === 'queued' || status === 'building' || status === 'publishing';
 
   // Poll while the deployment is in flight.
   useEffect(() => {
     if (!active) return;
-    const t = setInterval(deployment.reload, 3000);
+    const t = setInterval(reloadDeployment, 3000);
     return () => clearInterval(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, id]);
+  }, [active, reloadDeployment]);
 
   // Load existing logs, then follow the SSE stream while active (or until done).
   useEffect(() => {
     const controller = new AbortController();
     let cancelled = false;
-    setLines([]); setLogError(null);
     (async () => {
       try {
         const { lines: existing } = await endpoints.deploymentLogs(id);
-        if (!cancelled) setLines(existing);
+        if (!cancelled) setLogState({ id, lines: existing, error: null });
       } catch { /* stream may still deliver; surface only if both fail */ }
       if (cancelled) return;
       setStreaming(true);
       try {
         await streamLogs(id, (line) => {
-          if (!cancelled) setLines((prev) => (prev[prev.length - 1] === line ? prev : [...prev, line]));
+          if (!cancelled) setLogState((prev) => {
+            const cur = prev.id === id ? prev.lines : [];
+            return cur[cur.length - 1] === line ? prev : { id, lines: [...cur, line], error: null };
+          });
         }, controller.signal);
       } catch (e) {
-        if (!cancelled && !(e instanceof DOMException && e.name === 'AbortError')) setLogError(errorMessage(e));
+        if (!cancelled && !(e instanceof DOMException && e.name === 'AbortError')) setLogState((prev) => ({ id, lines: prev.id === id ? prev.lines : [], error: errorMessage(e) }));
       } finally {
-        if (!cancelled) { setStreaming(false); deployment.reload(); }
+        if (!cancelled) { setStreaming(false); reloadDeployment(); }
       }
     })();
     return () => { cancelled = true; controller.abort(); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]);
+  }, [id, reloadDeployment]);
 
   useEffect(() => {
     const el = logRef.current;
@@ -157,7 +162,10 @@ export default function DeploymentDetail() {
             {streaming ? 'Streaming…' : active ? 'Waiting…' : 'Complete'}
           </span>
         </div>
-        <pre ref={logRef} tabIndex={0} aria-label="Deployment log output"
+        <pre ref={logRef}
+          // Scrollable log region must be keyboard-focusable (WCAG 2.1.1).
+          // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+          tabIndex={0} role="log" aria-label="Deployment log output"
           className="max-h-[480px] overflow-auto whitespace-pre-wrap break-words px-4 py-3 font-mono text-[13px] leading-relaxed text-neutral-200">
           {lines.length ? lines.join('\n') : logError ? '' : 'No log output yet.'}
         </pre>

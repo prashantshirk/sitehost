@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -103,7 +104,40 @@ func (s *Server) usageFor(r *http.Request, ownerID string) domain.Usage {
 		}
 	}
 	u.QueuedJobs, _ = s.Store.QueuedCount(r.Context())
+	// Exact retained-release storage from the publisher (all retained
+	// releases, not just latest output) when reachable.
+	sites, sitesOK, bw, bwOK := s.publisherStats(r)
+	if sitesOK {
+		var total int64
+		for _, p := range projects {
+			if p.Status != "deleted" {
+				total += sites[p.Slug]
+			}
+		}
+		// Conservative: never let publisher view undercut DB accounting.
+		if total > u.StorageBytes {
+			u.StorageBytes = total
+		}
+	}
+	if bwOK {
+		u.BandwidthMeasured = true
+		for _, p := range projects {
+			u.BandwidthBytes += bw[p.Slug]
+		}
+	}
 	return u
+}
+
+// activeProjectCount is DB-only (no publisher HTTP) for lock-held quota checks.
+func (s *Server) activeProjectCount(r *http.Request, ownerID string) int {
+	projects, _ := s.Store.ListProjectsByOwner(r.Context(), ownerID)
+	n := 0
+	for _, p := range projects {
+		if p.Status != "deleted" {
+			n++
+		}
+	}
+	return n
 }
 
 func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
@@ -233,8 +267,9 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	me := profileFrom(r)
-	usage := s.usageFor(r, me.ID)
-	if usage.Projects >= domain.MaxProjectsPerAccount {
+	s.createMu.Lock()
+	defer s.createMu.Unlock()
+	if s.activeProjectCount(r, me.ID) >= domain.MaxProjectsPerAccount {
 		writeErr(w, r, 422, "quota_exceeded", fmt.Sprintf("project limit reached (%d per account)", domain.MaxProjectsPerAccount))
 		return
 	}
@@ -350,6 +385,12 @@ func (s *Server) handleRestoreProject(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, 422, "validation", "project is not deleted")
 		return
 	}
+	s.createMu.Lock()
+	defer s.createMu.Unlock()
+	if s.activeProjectCount(r, profileFrom(r).ID) >= domain.MaxProjectsPerAccount {
+		writeErr(w, r, 422, "quota_exceeded", "project limit reached; delete another project before restoring")
+		return
+	}
 	p.Status = "paused" // restore paused; owner resumes explicitly
 	p.DeletedAt = nil
 	s.Store.UpdateProject(r.Context(), p)
@@ -463,7 +504,9 @@ func (s *Server) enqueueDeployment(w http.ResponseWriter, r *http.Request, p *do
 		return false
 	}
 	now := time.Now().UTC()
-	d.ID = domain.NewID()
+	if d.ID == "" {
+		d.ID = domain.NewID()
+	}
 	d.ProjectID = p.ID
 	d.Status = "queued"
 	d.Framework = p.Framework
@@ -527,9 +570,10 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, r, 413, "too_large", "ZIP must be at most 25 MB")
 		return
 	}
-	// Stage first under a temp name; final path needs the deployment ID,
-	// which enqueue assigns. Validate before enqueueing anything.
-	tmpPath := filepath.Join(s.Cfg.DataDir, "uploads", "upload-"+domain.NewID()+".zip")
+	// Pre-assign the deployment ID and stage directly at the final path,
+	// so the worker/builder can never race a rename.
+	deploymentID := domain.NewID()
+	tmpPath := filepath.Join(s.Cfg.DataDir, "uploads", deploymentID+".zip")
 	out, err := os.Create(tmpPath)
 	if err != nil {
 		s.fail(w, r, err)
@@ -547,16 +591,10 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, r, 422, "invalid_zip", err.Error())
 		return
 	}
-	d := &domain.Deployment{Source: "zip", SourcePath: tmpPath}
+	d := &domain.Deployment{ID: deploymentID, Source: "zip", SourcePath: tmpPath}
 	if !s.enqueueDeployment(w, r, p, d) {
 		os.Remove(tmpPath)
 		return
-	}
-	// Rename staged upload to deployment-scoped path and persist it.
-	finalPath := filepath.Join(s.Cfg.DataDir, "uploads", d.ID+".zip")
-	if err := os.Rename(tmpPath, finalPath); err == nil {
-		d.SourcePath = finalPath
-		s.Store.UpdateDeployment(r.Context(), d)
 	}
 	writeJSON(w, 202, d)
 }
@@ -569,6 +607,18 @@ func (s *Server) ownedDeployment(w http.ResponseWriter, r *http.Request, id stri
 	}
 	p := s.ownedProject(w, r, d.ProjectID)
 	if p == nil {
+		return nil, nil
+	}
+	return d, p
+}
+
+func (s *Server) ownedDeploymentWrite(w http.ResponseWriter, r *http.Request, id string) (*domain.Deployment, *domain.Project) {
+	d, p := s.ownedDeployment(w, r, id)
+	if d == nil {
+		return nil, nil
+	}
+	if p.OwnerID != profileFrom(r).ID {
+		writeErr(w, r, 404, "not_found", "deployment not found")
 		return nil, nil
 	}
 	return d, p
@@ -601,8 +651,15 @@ func (s *Server) handleDeploymentLogStream(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
-	ch := s.logs.Subscribe(d.ID)
-	defer s.logs.Unsubscribe(d.ID, ch)
+	var ch chan string
+	if !d.Terminal() {
+		ch = s.logs.Subscribe(d.ID)
+		if ch == nil {
+			writeErr(w, r, 429, "rate_limited", "too many log streams; retry shortly")
+			return
+		}
+		defer s.logs.Unsubscribe(d.ID, ch)
+	}
 	for _, line := range s.logs.Lines(d.ID) {
 		raw, _ := json.Marshal(map[string]string{"line": line})
 		fmt.Fprintf(w, "data: %s\n\n", raw)
@@ -637,7 +694,7 @@ func (s *Server) handleDeploymentLogStream(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleRedeploy(w http.ResponseWriter, r *http.Request) {
-	d, p := s.ownedDeployment(w, r, chi.URLParam(r, "id"))
+	d, p := s.ownedDeploymentWrite(w, r, chi.URLParam(r, "id"))
 	if d == nil {
 		return
 	}
@@ -657,7 +714,7 @@ func (s *Server) handleRedeploy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
-	d, p := s.ownedDeployment(w, r, chi.URLParam(r, "id"))
+	d, p := s.ownedDeploymentWrite(w, r, chi.URLParam(r, "id"))
 	if d == nil {
 		return
 	}
@@ -672,7 +729,7 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCancelDeployment(w http.ResponseWriter, r *http.Request) {
-	d, _ := s.ownedDeployment(w, r, chi.URLParam(r, "id"))
+	d, _ := s.ownedDeploymentWrite(w, r, chi.URLParam(r, "id"))
 	if d == nil {
 		return
 	}
@@ -804,6 +861,22 @@ func (s *Server) handleCreateInstallation(w http.ResponseWriter, r *http.Request
 		}
 		req.AccountLogin = login
 	}
+	if !s.Cfg.IsLocal() && !s.Github.Configured() {
+		writeErr(w, r, 503, "github_not_configured", "GitHub App is not configured on this instance")
+		return
+	}
+	if !s.Cfg.IsLocal() {
+		// Ownership proof: the installation's account must match the
+		// caller's verified GitHub identity (Supabase server-side lookup).
+		// Signed state alone does not bind an installation ID. Org
+		// installations are rejected until an OAuth-based flow exists.
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		identity := s.supabaseIdentity(token)
+		if identity.githubLogin == "" || !strings.EqualFold(identity.githubLogin, req.AccountLogin) {
+			writeErr(w, r, 403, "forbidden", "installation account does not match your linked GitHub identity; sign in/link GitHub first")
+			return
+		}
+	}
 	inst := &domain.GithubInstallation{
 		ID: domain.NewID(), OwnerID: profileFrom(r).ID,
 		InstallationID: req.InstallationID, AccountLogin: req.AccountLogin,
@@ -861,7 +934,7 @@ func (s *Server) handleCreateRepository(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		if req.ProjectID != "" {
-			if proj := s.ownedProject(w, r, req.ProjectID); proj == nil {
+			if proj := s.ownedProjectWrite(w, r, req.ProjectID); proj == nil {
 				return
 			}
 			repo.ProjectID = req.ProjectID
@@ -880,6 +953,30 @@ func (s *Server) handleCreateRepository(w http.ResponseWriter, r *http.Request) 
 	if err != nil || inst.OwnerID != profileFrom(r).ID {
 		writeErr(w, r, 404, "not_found", "installation not found")
 		return
+	}
+	if req.ProjectID != "" && s.ownedProjectWrite(w, r, req.ProjectID) == nil {
+		return
+	}
+	if s.Github.Configured() {
+		// Caller-supplied repo identity is only accepted if GitHub confirms
+		// the repo is in this installation's authorized list.
+		repos, err := s.Github.ListInstallationRepos(r.Context(), inst.InstallationID)
+		if err != nil {
+			writeErr(w, r, 502, "github_error", "could not verify repository with GitHub")
+			return
+		}
+		found := false
+		for _, gr := range repos {
+			if gr.ID == req.GithubRepoID {
+				req.FullName = gr.FullName
+				req.DefaultBranch = gr.DefaultBranch
+				found = true
+			}
+		}
+		if !found {
+			writeErr(w, r, 422, "validation", "repository is not authorized for this installation")
+			return
+		}
 	}
 	if req.ProductionBranch == "" {
 		req.ProductionBranch = req.DefaultBranch
@@ -1057,4 +1154,239 @@ func (s *Server) handleAdminSuspend(suspend bool) http.HandlerFunc {
 		s.audit(r.Context(), profileFrom(r).ID, action, "project", p.ID)
 		writeJSON(w, 200, s.decorate(p))
 	}
+}
+
+// handleAdminQuota sets/clears a per-project storage quota override.
+func (s *Server) handleAdminQuota(w http.ResponseWriter, r *http.Request) {
+	p, err := s.Store.GetProject(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	var req struct {
+		QuotaStorageBytes *int64 `json:"quotaStorageBytes"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.QuotaStorageBytes != nil && (*req.QuotaStorageBytes <= 0 || *req.QuotaStorageBytes > domain.MaxOutputBytes) {
+		writeErr(w, r, 422, "validation", "quota must be between 1 byte and 100 MB (publisher hard cap), or null")
+		return
+	}
+	p.QuotaStorageOverride = req.QuotaStorageBytes
+	if err := s.Store.UpdateProject(r.Context(), p); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.audit(r.Context(), profileFrom(r).ID, "admin.quota", "project", p.ID)
+	writeJSON(w, 200, s.decorate(p))
+}
+
+// handleAdminCancelDeployment cancels a stuck queued/building deployment.
+func (s *Server) handleAdminCancelDeployment(w http.ResponseWriter, r *http.Request) {
+	d, err := s.Store.GetDeployment(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if d.Terminal() {
+		writeErr(w, r, 422, "validation", "deployment already finished")
+		return
+	}
+	if d.Status == "publishing" {
+		writeErr(w, r, 409, "conflict", "deployment is publishing and cannot be cancelled safely")
+		return
+	}
+	s.setStatus(r.Context(), d, "cancelled")
+	if d.Status != "cancelled" {
+		writeErr(w, r, 409, "conflict", "deployment could not be cancelled from state "+d.Status)
+		return
+	}
+	s.audit(r.Context(), profileFrom(r).ID, "admin.cancel_deployment", "deployment", d.ID)
+	writeJSON(w, 200, d)
+}
+
+// publisherBandwidth fetches measured per-slug bytes from the publisher.
+// Best effort: usage still renders when the publisher is unreachable.
+func (s *Server) publisherBandwidth(r *http.Request) (map[string]int64, bool) {
+	token, err := pubtoken.Mint(s.Cfg.PublisherHMACKey, pubtoken.Claims{Action: "admin"}, 5*time.Minute)
+	if err != nil {
+		return nil, false
+	}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet,
+		strings.TrimRight(s.Cfg.PublisherURL, "/")+"/bandwidth", nil)
+	if err != nil {
+		return nil, false
+	}
+	req.Header.Set("X-Publish-Token", token)
+	resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+	if err != nil {
+		return nil, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, false
+	}
+	var out struct {
+		BandwidthBytesBySlug map[string]int64 `json:"bandwidthBytesBySlug"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&out) != nil {
+		return nil, false
+	}
+	return out.BandwidthBytesBySlug, true
+}
+
+// handleClaimInstallationsOAuth claims installations the caller provably
+// controls: personal installations matching their GitHub login, and org
+// installations where GitHub reports them as an active org admin.
+// Read-only org members can never claim. Repos sync from the
+// user-accessible list only.
+func (s *Server) handleClaimInstallationsOAuth(w http.ResponseWriter, r *http.Request) {
+	if s.Cfg.GithubAppClientID == "" || s.Cfg.GithubAppClientSecret == "" {
+		writeErr(w, r, 503, "github_not_configured", "GitHub App OAuth is not configured")
+		return
+	}
+	var req struct {
+		Code string `json:"code"`
+	}
+	if !decodeJSON(w, r, &req) || req.Code == "" {
+		writeErr(w, r, 422, "validation", "code is required")
+		return
+	}
+	userToken, err := s.Github.ExchangeOAuthCode(r.Context(), req.Code)
+	if err != nil {
+		writeErr(w, r, 502, "github_error", "GitHub OAuth exchange failed")
+		return
+	}
+	login, err := s.Github.UserLogin(r.Context(), userToken)
+	if err != nil {
+		writeErr(w, r, 502, "github_error", "could not verify GitHub user")
+		return
+	}
+	installations, err := s.Github.ListUserInstallations(r.Context(), userToken)
+	if err != nil {
+		writeErr(w, r, 502, "github_error", "could not list your GitHub installations")
+		return
+	}
+	// Decide eligibility for every installation before claiming any, so a
+	// mixed list never partially claims then errors.
+	type eligible struct {
+		inst  githubapp.UserInstallation
+		repos []githubapp.Repo
+	}
+	var todo []eligible
+	skipped := []map[string]any{}
+	for _, in := range installations {
+		allowed := false
+		if in.AccountType == "Organization" {
+			allowed, _ = s.Github.IsOrgAdmin(r.Context(), userToken, in.AccountLogin)
+		} else {
+			allowed = strings.EqualFold(login, in.AccountLogin)
+		}
+		if !allowed {
+			skipped = append(skipped, map[string]any{
+				"installationId": in.ID, "accountLogin": in.AccountLogin,
+				"reason": "requires account owner or organization admin",
+			})
+			continue
+		}
+		repos, _ := s.Github.ListUserInstallationRepos(r.Context(), userToken, in.ID)
+		todo = append(todo, eligible{in, repos})
+	}
+	claimed := []map[string]any{}
+	for _, e := range todo {
+		inst := &domain.GithubInstallation{
+			ID: domain.NewID(), OwnerID: profileFrom(r).ID,
+			InstallationID: e.inst.ID, AccountLogin: e.inst.AccountLogin,
+			CreatedAt: time.Now().UTC(),
+		}
+		if err := s.Store.UpsertInstallation(r.Context(), inst); err != nil {
+			skipped = append(skipped, map[string]any{
+				"installationId": e.inst.ID, "accountLogin": e.inst.AccountLogin,
+				"reason": "already claimed by another account",
+			})
+			continue
+		}
+		for _, repo := range e.repos {
+			s.Store.UpsertRepository(r.Context(), &domain.GithubRepository{
+				ID: domain.NewID(), InstallationID: inst.ID, GithubInstallationID: e.inst.ID,
+				OwnerID: profileFrom(r).ID, GithubRepoID: repo.ID, FullName: repo.FullName,
+				DefaultBranch: repo.DefaultBranch, ProductionBranch: repo.DefaultBranch,
+			})
+		}
+		claimed = append(claimed, map[string]any{
+			"installationId": e.inst.ID, "accountLogin": e.inst.AccountLogin, "accountType": e.inst.AccountType,
+		})
+	}
+	s.audit(r.Context(), profileFrom(r).ID, "github.installation.claim_oauth", "github_installation", "")
+	writeJSON(w, 200, map[string]any{"claimed": claimed, "skipped": skipped})
+}
+
+type publisherStatsCache struct {
+	mu        sync.Mutex
+	at        time.Time
+	sites     map[string]int64
+	sitesOK   bool
+	bandwidth map[string]int64
+	bwOK      bool
+}
+
+var pubStats publisherStatsCache
+
+// publisherStats fetches sites+bandwidth in parallel, cached 5s, so usage
+// and quota checks never stall on a slow publisher.
+func (s *Server) publisherStats(r *http.Request) (map[string]int64, bool, map[string]int64, bool) {
+	pubStats.mu.Lock()
+	if time.Since(pubStats.at) < 5*time.Second {
+		defer pubStats.mu.Unlock()
+		return pubStats.sites, pubStats.sitesOK, pubStats.bandwidth, pubStats.bwOK
+	}
+	pubStats.mu.Unlock()
+	var sites, bw map[string]int64
+	var sitesOK, bwOK bool
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); sites, sitesOK = s.publisherSites(r) }()
+	go func() { defer wg.Done(); bw, bwOK = s.publisherBandwidth(r) }()
+	wg.Wait()
+	pubStats.mu.Lock()
+	pubStats.at, pubStats.sites, pubStats.sitesOK = time.Now(), sites, sitesOK
+	pubStats.bandwidth, pubStats.bwOK = bw, bwOK
+	pubStats.mu.Unlock()
+	return sites, sitesOK, bw, bwOK
+}
+
+func (s *Server) publisherSites(r *http.Request) (map[string]int64, bool) {
+	token, err := pubtoken.Mint(s.Cfg.PublisherHMACKey, pubtoken.Claims{Action: "admin"}, 5*time.Minute)
+	if err != nil {
+		return nil, false
+	}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet,
+		strings.TrimRight(s.Cfg.PublisherURL, "/")+"/sites", nil)
+	if err != nil {
+		return nil, false
+	}
+	req.Header.Set("X-Publish-Token", token)
+	resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+	if err != nil {
+		return nil, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, false
+	}
+	var out struct {
+		Sites []struct {
+			Slug         string `json:"slug"`
+			StorageBytes int64  `json:"storageBytes"`
+		} `json:"sites"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&out) != nil {
+		return nil, false
+	}
+	m := map[string]int64{}
+	for _, site := range out.Sites {
+		m[site.Slug] = site.StorageBytes
+	}
+	return m, true
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { errorMessage } from '../lib/api';
 import type { DeploymentStatus, ProjectStatus } from '../lib/types';
@@ -8,20 +8,36 @@ import { formatDuration, timeAgo } from '../lib/format';
 import { GitBranch } from 'lucide-react';
 
 export function useAsync<T>(fn: () => Promise<T>, deps: unknown[] = []) {
-  const [data, setData] = useState<T | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  // Result is tagged with the request key it belongs to; loading/error are
+  // derived, so the effect never setStates synchronously.
+  const [result, setResult] = useState<{ key: unknown[]; data: T | null; error: string | null }>(
+    { key: [], data: null, error: null });
   const [nonce, setNonce] = useState(0);
+  const fnRef = useRef(fn);
+  useEffect(() => { fnRef.current = fn; });
+  const key = [nonce, ...deps];
+  const settled = result.key.length === key.length && result.key.every((v, i) => Object.is(v, key[i]));
   useEffect(() => {
     let cancelled = false;
-    setLoading(true); setError(null);
-    fn().then((d) => { if (!cancelled) setData(d); })
-      .catch((e) => { if (!cancelled) setError(errorMessage(e)); })
-      .finally(() => { if (!cancelled) setLoading(false); });
+    const requestKey = [nonce, ...deps];
+    fnRef.current()
+      .then((d) => { if (!cancelled) setResult({ key: requestKey, data: d, error: null }); })
+      .catch((e) => { if (!cancelled) setResult((prev) => ({ key: requestKey, data: prev.data, error: errorMessage(e) })); });
     return () => { cancelled = true; };
+    // deps is caller-supplied and spread by design; fn is read via ref.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, nonce]);
-  return { data, error, loading, reload: () => setNonce((n) => n + 1), setData };
+  }, [nonce, ...deps]);
+  const reload = useCallback(() => setNonce((n) => n + 1), []);
+  const setData = useCallback((d: T | null | ((prev: T | null) => T | null)) => {
+    setResult((prev) => ({ ...prev, data: typeof d === 'function' ? (d as (p: T | null) => T | null)(prev.data) : d }));
+  }, []);
+  return {
+    data: result.data,
+    error: settled ? result.error : null,
+    loading: !settled,
+    reload,
+    setData,
+  };
 }
 
 export const btnPrimary = 'inline-flex items-center justify-center gap-2 rounded-md bg-primary h-9 px-4 text-sm font-medium text-primary-foreground transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50';

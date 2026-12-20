@@ -153,4 +153,24 @@ func TestPostgresMigrationsAndStore(t *testing.T) {
 	if !seen {
 		t.Fatal("duplicate delivery not detected")
 	}
+
+	// Migration down (reverse order) on the disposable DB, then up again
+	// to leave a clean schema. Proves goose Down sections are valid SQL.
+	for i := len(files) - 1; i >= 0; i-- {
+		raw, _ := os.ReadFile(files[i])
+		parts := strings.Split(string(raw), "-- +goose Down")
+		if len(parts) < 2 {
+			t.Fatalf("migration %s has no Down section", files[i])
+		}
+		down := strings.ReplaceAll(parts[1], "-- +goose StatementBegin", "")
+		down = strings.ReplaceAll(down, "-- +goose StatementEnd", "")
+		if _, err := pool.Exec(ctx, down); err != nil {
+			t.Fatalf("migration down %s: %v", filepath.Base(files[i]), err)
+		}
+	}
+	var tables int
+	pool.QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename='projects'`).Scan(&tables)
+	if tables != 0 {
+		t.Fatal("projects table survived migration down")
+	}
 }

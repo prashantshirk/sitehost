@@ -319,7 +319,7 @@ func (s *Server) localBuildAndPublish(ctx context.Context, d *domain.Deployment,
 		s.failDeployment(ctx, d, p, "output validation failed: "+err.Error())
 		return
 	}
-	if stats.Files > domain.MaxZipFiles || stats.Bytes > domain.MaxOutputBytes {
+	if stats.Files > domain.MaxZipFiles || stats.Bytes > p.OutputLimit() {
 		s.failDeployment(ctx, d, p, fmt.Sprintf("output exceeds limits (%d files, %d bytes)", stats.Files, stats.Bytes))
 		return
 	}
@@ -370,6 +370,11 @@ func stripSingleTopFolder(dir string) string {
 	if err != nil || len(entries) != 1 || !entries[0].IsDir() {
 		return dir
 	}
+	// Never strip a framework output directory (prebuilt dist/ ZIP).
+	switch entries[0].Name() {
+	case "dist", "build", "out", ".output":
+		return dir
+	}
 	inner := filepath.Join(dir, entries[0].Name())
 	// Only strip when the inner folder looks like a project root.
 	for _, marker := range []string{"index.html", "package.json"} {
@@ -404,7 +409,7 @@ func (s *Server) runPreset(ctx context.Context, d *domain.Deployment, p *domain.
 	var installArgs, buildArgs []string
 	switch pm {
 	case "pnpm":
-		installArgs = []string{"install", "--frozen-lockfile"}
+		installArgs = []string{"install", "--frozen-lockfile", "--prod=false"}
 		buildArgs = []string{"run", "build"}
 	case "yarn":
 		installArgs = []string{"install", "--frozen-lockfile"}
@@ -412,9 +417,9 @@ func (s *Server) runPreset(ctx context.Context, d *domain.Deployment, p *domain.
 	default:
 		pm = "npm"
 		if _, err := os.Stat(filepath.Join(buildRoot, "package-lock.json")); err == nil {
-			installArgs = []string{"ci"}
+			installArgs = []string{"ci", "--include=dev"}
 		} else {
-			installArgs = []string{"install"}
+			installArgs = []string{"install", "--include=dev"}
 		}
 		buildArgs = []string{"run", "build"}
 	}
@@ -464,6 +469,11 @@ func (s *Server) runCommand(ctx context.Context, d *domain.Deployment, dir strin
 		return err
 	}
 	known := []string{s.Cfg.PublisherHMACKey, s.Cfg.SupabaseJWTSecret, s.Cfg.GithubBuilderToken}
+	// Env values are public build vars, but a build script echoing one must
+	// not persist it into deployment logs.
+	for _, v := range env {
+		known = append(known, v)
+	}
 	done := make(chan struct{})
 	go func() {
 		scanner := bufio.NewScanner(stdout)

@@ -24,6 +24,10 @@ func main() {
 		os.Exit(1)
 	}
 	service, err := publisher.New(cfg.PublisherRoot, cfg.Domain, cfg.PublisherHMACKey, logger)
+	if err == nil {
+		service.MapDir = cfg.PublisherMapDir
+		service.ReloadCmd = cfg.NginxReloadCmd
+	}
 	if err != nil {
 		logger.Error("publisher init", "err", err)
 		os.Exit(1)

@@ -9,13 +9,19 @@
 
 ```
 app.example.com      ──► Cloudflare Tunnel ──► VM2 (sitehost-api + dashboard)
-*.sites.example.com  ──► Cloudflare Tunnel ──► VM1 (nginx tenant sites)
+*.example.com        ──► Cloudflare Tunnel ──► VM1 (nginx tenant sites)
+publish.example.com  ──► Cloudflare Tunnel ──► VM1 publisher :8090 (HMAC only)
 ```
 
 - `app.example.com` — dashboard + API (control plane, VM2).
-- `*.sites.example.com` — one subdomain per project, `<slug>.sites.example.com`,
-  served by nginx on VM1 via the explicit hostname map
-  (see `deploy/nginx/README.md`).
+- `<slug>.example.com` — flat first-level project subdomains (Universal SSL
+  covers this level), served by nginx on VM1 via the explicit hostname map.
+  Reserved slugs (`app`, `publish`, `api`, `www`, `admin`, …) are rejected
+  by the API so tenants cannot claim platform hostnames.
+- `publish.example.com` — the ONLY route to the publisher. The API (VM2)
+  and the GitHub builder reach it at `PUBLISHER_URL=https://publish.example.com`;
+  every request needs a short-lived deployment-scoped HMAC token. Never
+  expose the publisher port directly.
 
 ## 1. DNS
 
@@ -23,7 +29,8 @@ app.example.com      ──► Cloudflare Tunnel ──► VM2 (sitehost-api + d
 2. DNS records are created automatically when you add Tunnel public
    hostnames (step 2). You should end up with proxied CNAMEs:
    - `app` → `<tunnel-id>.cfargotunnel.com`
-   - `*.sites` → `<tunnel-id>.cfargotunnel.com`
+   - `*` → `<tunnel-id>.cfargotunnel.com`
+   - `publish` → `<tunnel-id>.cfargotunnel.com`
 3. Do **not** create A/AAAA records pointing at the VM public IPs; the
    tunnel is the only ingress. Firewall the VMs so 80/443 are not publicly
    reachable (SSH via Tailscale/allowlist only).
@@ -36,8 +43,9 @@ app.example.com      ──► Cloudflare Tunnel ──► VM2 (sitehost-api + d
 2. Add public hostname: `app.example.com` → `http://localhost:<API_PORT>`
    (the port `sitehost-api` listens on; dashboard static files are served
    by the API or a local static server on VM2).
-3. Repeat on VM1 with tunnel `sitehost-vm1` and public hostname
-   `*.sites.example.com` → `http://localhost:80` (nginx).
+3. Repeat on VM1 with tunnel `sitehost-vm1` and public hostnames
+   `*.example.com` → `http://localhost:80` (nginx) and
+   `publish.example.com` → `http://localhost:8090` (publisher).
    Wildcard public hostnames are supported for tunnels; verify in the
    dashboard at setup time, as plan limits change.
 4. Keep `cloudflared` updated; run it as a systemd service
@@ -47,7 +55,7 @@ app.example.com      ──► Cloudflare Tunnel ──► VM2 (sitehost-api + d
 
 - Universal SSL (free) covers the apex and **one level** of subdomain:
   `example.com` and `*.example.com`. It does **not** cover
-  `*.sites.example.com` (that's a second level: `slug.sites.example.com`).
+  `*.example.com` (that's a second level: `slug.example.com`).
 - Options, in order of preference:
   1. **Flatten the tenant domain**: serve projects at `<slug>.example.com`
      using the wildcard `*.example.com` (covered by Universal SSL), and
@@ -55,7 +63,7 @@ app.example.com      ──► Cloudflare Tunnel ──► VM2 (sitehost-api + d
      `api`, `www`, `admin` in the API so tenants can't claim them.
      Update `deploy/nginx/platform.conf` `server_name` accordingly.
   2. **Advanced Certificate Manager** (paid add-on) for a
-     `*.sites.example.com` certificate — only if the owner explicitly
+     `*.example.com` certificate — only if the owner explicitly
      accepts the cost.
   3. Origin certificates + DNS-only records — loses tunnel-only ingress;
      not recommended.
@@ -69,12 +77,11 @@ app.example.com      ──► Cloudflare Tunnel ──► VM2 (sitehost-api + d
 1. Dashboard → Turnstile → Add site: name `sitehost-app`, domain
    `app.example.com`, widget mode **Managed**.
 2. Put the **site key** in the dashboard build config
-   (`VITE_TURNSTILE_SITE_KEY`) and the **secret key** only in
-   `/etc/sitehost/sitehost.env` on VM2 (`TURNSTILE_SECRET_KEY`).
-3. The API must verify every token server-side
-   (`POST https://challenges.cloudflare.com/turnstile/v0/siteverify`)
-   before accepting signup/login/password-reset. Never trust the widget
-   alone.
+   (`VITE_TURNSTILE_SITE_KEY`). The dashboard shows the widget on the
+   registration form only and passes the token to Supabase signUp.
+3. Put the **secret key** in Supabase Auth → CAPTCHA protection settings;
+   Supabase verifies registration tokens server-side. The Go API never
+   sees Turnstile tokens.
 
 ## 5. Cache rules
 
@@ -82,7 +89,7 @@ Tenant HTML must never be cached at the edge (deploys/rollbacks are
 instant); fingerprinted assets should be.
 
 1. Caching → Cache Rules → create:
-   - **Assets**: hostname matches `*.sites.example.com` (or the flattened
+   - **Assets**: hostname matches `*.example.com` (or the flattened
      wildcard) AND URI path starts with `/assets/` → Eligible for cache,
      Edge TTL: respect origin (nginx sends `immutable, max-age=31536000`).
    - **HTML bypass**: hostname matches tenant wildcard AND

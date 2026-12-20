@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -26,6 +27,7 @@ type builderRequest struct {
 	CommitSHA          string `json:"commit_sha"`
 	InstallationID     int64  `json:"installation_id"`
 	OutputSHA256       string `json:"output_sha256"`
+	OutputBytes        int64  `json:"output_bytes"`
 	Status             string `json:"status"`
 	PrepareResult      string `json:"prepare_result"`
 	BuildResult        string `json:"build_result"`
@@ -43,10 +45,16 @@ func (s *Server) verifyBuilder(w http.ResponseWriter, r *http.Request) bool {
 		writeErr(w, r, 401, "unauthorized", "missing OIDC token")
 		return false
 	}
-	claims, err := auth.VerifyOIDC(token, s.Cfg.OIDCAudience, s.Cfg.GithubBuilderRepo, nil)
+	claims, err := auth.VerifyOIDC(token, s.Cfg.OIDCAudience, s.Cfg.GithubBuilderRepo, s.GithubOIDCIssuer, nil)
 	if err != nil {
 		writeErr(w, r, 401, "unauthorized", "invalid OIDC token")
 		return false
+	}
+	// Bind this OIDC token (jti) to one deployment: the same token may be
+	// reused within its deployment (publish-token + complete) but never
+	// replayed against a different deployment.
+	if jti, _ := claims["jti"].(string); jti != "" {
+		*r = *r.WithContext(context.WithValue(r.Context(), builderJTIKey{}, jti))
 	}
 	// workflow_ref must be exactly the builder workflow on main.
 	if ref, _ := claims["workflow_ref"].(string); true {
@@ -59,7 +67,25 @@ func (s *Server) verifyBuilder(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+type builderJTIKey struct{}
+
 func (s *Server) builderDeployment(w http.ResponseWriter, r *http.Request, req builderRequest) (*domain.Deployment, *domain.Project) {
+	if jti, _ := r.Context().Value(builderJTIKey{}).(string); jti != "" {
+		s.jtiMu.Lock()
+		if s.jtiSeen == nil {
+			s.jtiSeen = map[string]string{}
+		}
+		if len(s.jtiSeen) > 10000 {
+			s.jtiSeen = map[string]string{}
+		}
+		if bound, ok := s.jtiSeen[jti]; ok && bound != req.DeploymentID {
+			s.jtiMu.Unlock()
+			writeErr(w, r, 403, "forbidden", "OIDC token already bound to another deployment")
+			return nil, nil
+		}
+		s.jtiSeen[jti] = req.DeploymentID
+		s.jtiMu.Unlock()
+	}
 	d, err := s.Store.GetDeployment(r.Context(), req.DeploymentID)
 	if err != nil {
 		writeErr(w, r, 404, "not_found", "deployment not found")
@@ -181,9 +207,31 @@ func (s *Server) handleBuilderPublishToken(w http.ResponseWriter, r *http.Reques
 		writeErr(w, r, 409, "conflict", "deployment cannot publish from state "+d.Status)
 		return
 	}
+	// Hard account quota on the production path: projected storage after
+	// adding this release (retention prunes later; be conservative).
+	if req.OutputBytes <= 0 {
+		writeErr(w, r, 422, "validation", "output_bytes is required")
+		return
+	}
+	if req.OutputBytes > p.OutputLimit() {
+		writeErr(w, r, 422, "quota_exceeded", "project output exceeds 100 MB")
+		return
+	}
+	{
+		usage := s.usageFor(r, p.OwnerID)
+		if usage.StorageBytes+req.OutputBytes > domain.MaxAccountStorage {
+			s.failDeployment(r.Context(), d, p, "account storage limit reached (500 MB)")
+			writeErr(w, r, 422, "quota_exceeded", "account storage limit reached (500 MB)")
+			return
+		}
+	}
 	s.setStatus(r.Context(), d, "publishing")
+	if req.OutputSHA256 == "" {
+		writeErr(w, r, 422, "validation", "output_sha256 is required")
+		return
+	}
 	token, err := pubtoken.Mint(s.Cfg.PublisherHMACKey, pubtoken.Claims{
-		Action: "publish", Slug: p.Slug, DeploymentID: d.ID,
+		Action: "publish", Slug: p.Slug, DeploymentID: d.ID, OutputSHA256: req.OutputSHA256,
 	}, domain.PublishTimeout)
 	if err != nil {
 		s.fail(w, r, err)
@@ -239,6 +287,10 @@ func (s *Server) handleBuilderFailed(w http.ResponseWriter, r *http.Request) {
 	}
 	d, p := s.builderDeployment(w, r, req)
 	if d == nil {
+		return
+	}
+	if d.Status != "building" && d.Status != "publishing" {
+		writeErr(w, r, 409, "conflict", "deployment is not in a builder state")
 		return
 	}
 	reason := fmt.Sprintf("builder failed (prepare=%s build=%s status=%s)", req.PrepareResult, req.BuildResult, req.Status)

@@ -58,3 +58,5 @@ tmp/
 
 __pycache__/
 *.pyc
+!.env.vm1.example
+!.env.vm2.example

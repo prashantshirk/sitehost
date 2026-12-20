@@ -76,7 +76,12 @@ publish 5 min · 1 concurrent deployment (FIFO) · 5 projects/account ·
 Follow `docs/RUNBOOK.md` in order: Supabase project + migrations + Auth
 providers + Brevo SMTP + Turnstile → GitHub App → private builder repo
 (copy `builder/workflows/build-and-publish.yml`) → VM1/VM2 install scripts →
-Cloudflare DNS/Tunnel → Datadog (verify student entitlement first).
+Cloudflare DNS/Tunnel (including the dedicated `publish.<domain>`
+tunnel hostname to the VM1 publisher, HMAC-token authenticated) → Datadog
+(verify student entitlement first). Organization GitHub App installations
+are claimed via OAuth (`GITHUB_APP_CLIENT_ID`/`SECRET`, endpoint
+`POST /api/github/installations/oauth`); personal installations bind to
+the caller's verified GitHub identity.
 
 Cost target is ₹0/month on existing Azure student resources + free tiers,
 conditional on credits/entitlements; the domain renewal still costs money.

@@ -6,5 +6,5 @@
 # `nginx -t`, and only then reloads nginx. A failed test keeps the old map.
 #
 # Format: one line per project, "<slug>.<wildcard-domain>  <slug>;"
-dev-demo.sites.example.com    dev-demo;
-my-portfolio.sites.example.com my-portfolio;
+dev-demo.example.com    dev-demo;
+my-portfolio.example.com my-portfolio;

@@ -1,6 +1,6 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Link, Navigate, NavLink, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import { Bell, ChevronDown, LogOut, Moon, Search, Settings, Sun, User as UserIcon } from 'lucide-react';
+import { Bell, LogOut, Moon, Search, Settings, Sun, User as UserIcon } from 'lucide-react';
 import { useAuth } from './lib/auth';
 import { useTheme } from './lib/theme';
 import { Spinner } from './components/shared';
@@ -22,6 +22,7 @@ const Deployments = lazy(() => import('./pages/Deployments'));
 const Notifications = lazy(() => import('./pages/Notifications'));
 const Account = lazy(() => import('./pages/Account'));
 const Admin = lazy(() => import('./pages/Admin'));
+const ResetPassword = lazy(() => import('./pages/ResetPassword'));
 
 function RequireAuth() {
   const { user, loading } = useAuth();
@@ -34,6 +35,9 @@ function RequireAuth() {
 function CommandMenu({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
+  const inputRef = useRef<HTMLInputElement>(null);
+  // Focus the search box when the palette opens (dialog pattern).
+  useEffect(() => { if (open) inputRef.current?.focus(); }, [open]);
   const items = [
     { label: 'Overview', to: '/' }, { label: 'Projects', to: '/projects' },
     { label: 'New project', to: '/projects/new' }, { label: 'Deployments', to: '/deployments' },
@@ -48,7 +52,7 @@ function CommandMenu({ open, onOpenChange }: { open: boolean; onOpenChange: (o: 
         </DialogHeader>
         <div className="flex items-center gap-2 border-b px-4">
           <Search className="h-4 w-4 text-muted-foreground" aria-hidden />
-          <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)}
+          <input ref={inputRef} value={query} onChange={(e) => setQuery(e.target.value)}
             placeholder="Search…" aria-label="Search"
             className="h-11 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground" />
           <kbd className="rounded border bg-muted px-1.5 font-mono text-[11px] text-muted-foreground">esc</kbd>
@@ -107,12 +111,10 @@ function Layout() {
             <span className="text-[15px] font-semibold tracking-tight">SiteHost</span>
           </Link>
           <span className="hidden text-muted-foreground/50 sm:block" aria-hidden>/</span>
-          <button type="button" className="hidden items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent sm:flex"
-            aria-label="Current workspace">
+          <span className="hidden items-center gap-2 px-2 py-1.5 text-sm sm:flex" aria-label="Current account">
             <Avatar className="h-5 w-5"><AvatarFallback className="text-[10px]">{initials}</AvatarFallback></Avatar>
             <span className="max-w-40 truncate font-medium">{user?.name || user?.email}</span>
-            <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
-          </button>
+          </span>
 
           <div className="ml-auto flex items-center gap-1.5">
             <button type="button" onClick={() => setCmdOpen(true)}
@@ -125,10 +127,6 @@ function Layout() {
             <Button variant="ghost" size="icon" className="md:hidden" aria-label="Search" onClick={() => setCmdOpen(true)}>
               <Search />
             </Button>
-            <a href="#feedback" onClick={(e) => e.preventDefault()}
-              className="hidden rounded-md px-2.5 py-1.5 text-sm text-muted-foreground hover:text-foreground lg:block">Feedback</a>
-            <a href="#docs" onClick={(e) => e.preventDefault()}
-              className="hidden rounded-md px-2.5 py-1.5 text-sm text-muted-foreground hover:text-foreground lg:block">Docs</a>
             <Button variant="ghost" size="icon" aria-label={resolved === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'} onClick={toggle}>
               {resolved === 'dark' ? <Sun /> : <Moon />}
             </Button>
@@ -200,6 +198,7 @@ export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<Suspense fallback={<Spinner label="Loading…" />}><Login /></Suspense>} />
+      <Route path="/reset-password" element={<Suspense fallback={<Spinner label="Loading…" />}><ResetPassword /></Suspense>} />
       <Route element={<RequireAuth />}>
         <Route index element={<Overview />} />
         <Route path="projects" element={<Projects />} />

@@ -13,6 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 export default function NewProject() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const [error, setError] = useState<string | null>(null);
   // GitHub App setup callback: ?installation_id=…&state=… (signed, user-bound)
   useEffect(() => {
     const installationId = searchParams.get('installation_id');
@@ -22,8 +23,7 @@ export default function NewProject() {
         .then(() => window.location.replace('/projects/new'))
         .catch((err) => setError(errorMessage(err)));
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [searchParams]);
   const [tab, setTab] = useState<'zip' | 'github'>('zip');
   const [name, setName] = useState('');
   const [slug, setSlug] = useState('');
@@ -38,7 +38,6 @@ export default function NewProject() {
   const [branch, setBranch] = useState('');
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const github = useAsync(async () => {
@@ -62,17 +61,20 @@ export default function NewProject() {
       const project = await endpoints.createProject({
         name: name.trim(), slug: effectiveSlug, framework,
         rootDir: rootDir.trim() || '.', packageManager, nodeVersion, spaFallback,
-        ...(tab === 'github' && selectedRepo ? {
-          githubRepoFullName: selectedRepo.fullName,
-          productionBranch: branch.trim() || selectedRepo.productionBranch || selectedRepo.defaultBranch,
-        } : {}),
       });
       if (tab === 'github' && selectedRepo) {
-        await endpoints.linkGithubRepository({
-          repositoryId: selectedRepo.id, projectId: project.id,
-          productionBranch: branch.trim() || selectedRepo.productionBranch || selectedRepo.defaultBranch,
-        }).catch(() => undefined); // project already carries repo fields; linking is best-effort
-        navigate(`/projects/${project.id}`);
+        try {
+          await endpoints.linkGithubRepository({
+            repositoryId: selectedRepo.id, projectId: project.id,
+            productionBranch: branch.trim() || selectedRepo.productionBranch || selectedRepo.defaultBranch,
+          });
+          const deployment = await endpoints.createDeployment(project.id, selectedRepo.id);
+          navigate(`/deployments/${deployment.id}`);
+        } catch (linkErr) {
+          navigate(`/projects/${project.id}`, {
+            state: { notice: `Project created, but GitHub linking/deployment failed: ${errorMessage(linkErr)}` },
+          });
+        }
         return;
       }
       if (tab === 'zip' && file) {
@@ -126,7 +128,7 @@ export default function NewProject() {
               aria-invalid={!!sErr} aria-describedby="slug-help"
               onChange={(e) => { setSlugTouched(true); setSlug(e.target.value.toLowerCase()); }} />
             <p id="slug-help" className={`mt-1.5 text-xs ${sErr ? 'text-red-600 dark:text-red-400' : 'text-muted-foreground'}`}>
-              {sErr ?? <span className="font-mono">{effectiveSlug || 'your-project'}.yourdomain</span>}
+              {sErr ?? <span className="font-mono">{effectiveSlug || 'your-project'}.{import.meta.env.VITE_PLATFORM_DOMAIN ?? 'yourdomain'}</span>}
             </p>
           </div>
         </div>
@@ -202,7 +204,13 @@ export default function NewProject() {
                   {github.data?.status.installUrl && <> <a className="font-medium underline" href={github.data.status.installUrl}>Install the GitHub App</a> to import repositories.</>}
                 </p>
               ) : github.data.repos.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No repositories are available yet. Install the GitHub App on a repository, then come back.</p>
+                <p className="text-sm text-muted-foreground">
+                  No repositories are available yet.{' '}
+                  {github.data.status.installUrl
+                    ? <a className="font-medium underline" href={github.data.status.installUrl}>Install the GitHub App</a>
+                    : 'Install the GitHub App'}{' '}
+                  on a repository, then come back.
+                </p>
               ) : (
                 <>
                   <div>

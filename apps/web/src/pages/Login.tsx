@@ -4,6 +4,7 @@ import { errorMessage } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { btnPrimary, btnSecondary, inputCls, labelCls } from '../components/shared';
 import { GithubIcon, GoogleIcon, LogoMark } from '../components/Logo';
+import Turnstile, { turnstileSiteKey } from '../components/Turnstile';
 import { Separator } from '../components/ui/separator';
 
 type Mode = 'signin' | 'signup' | 'reset';
@@ -20,6 +21,8 @@ export default function Login() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaEpoch, setCaptchaEpoch] = useState(0);
 
   if (!loading && user) return <Navigate to={from} replace />;
 
@@ -34,13 +37,17 @@ export default function Login() {
         await signIn(email.trim(), password);
         navigate(from, { replace: true });
       } else if (mode === 'signup') {
-        setNotice(await signUp(email.trim(), password, name.trim()));
+        if (turnstileSiteKey && !captchaToken) throw new Error('Complete the bot-protection challenge first.');
+        setNotice(await signUp(email.trim(), password, name.trim(), captchaToken ?? undefined));
       } else {
         await resetPassword(email.trim());
         setNotice('If an account exists for that email, a password-reset link is on its way.');
       }
     } catch (err) {
       setError(errorMessage(err));
+      // Turnstile tokens are single-use: remount widget for retry.
+      setCaptchaToken(null);
+      setCaptchaEpoch((n) => n + 1);
     } finally { setBusy(false); }
   };
 
@@ -87,7 +94,8 @@ export default function Login() {
           )}
           {error && <p className="text-sm text-red-600 dark:text-red-400" role="alert">{error}</p>}
           {notice && <p className="rounded-md bg-green-500/10 px-3 py-2 text-sm text-green-700 dark:text-green-400 ring-1 ring-inset ring-green-600/20" role="status">{notice}</p>}
-          <button type="submit" disabled={busy} className={`${btnPrimary} w-full`}>
+          {supabaseMode && mode === 'signup' && <Turnstile key={captchaEpoch} onToken={setCaptchaToken} />}
+            <button type="submit" disabled={busy} className={`${btnPrimary} w-full`}>
             {busy ? 'Working…' : !supabaseMode ? 'Sign in locally' : mode === 'signin' ? 'Sign in' : mode === 'signup' ? 'Create account' : 'Send reset link'}
           </button>
         </form>

@@ -12,7 +12,7 @@ repo connects to or configures a server.
 | `spa.map.example` | `/etc/nginx/sitehost/spa.map` (publisher-generated) | Slug → SPA fallback on/off |
 | `pages/404.html`, `pages/503.html` | `/usr/share/sitehost/pages/` | Branded platform error pages |
 
-Replace `sites.example.com` in `platform.conf` with the real wildcard
+Replace `example.com` in `platform.conf` with the real wildcard
 domain before installing.
 
 ## How routing works (and why)

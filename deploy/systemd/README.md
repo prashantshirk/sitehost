@@ -11,7 +11,7 @@ by this repo.
 Both units:
 
 - run as the unprivileged `sitehost` user/group,
-- read config/secrets **only** from `/etc/sitehost/sitehost.env`
+- read config/secrets **only** from `/etc/platform/platform.env`
   (create it from `.env.example`, `chown root:sitehost`, `chmod 0640`;
   never commit the real file),
 - are hardened (`ProtectSystem=strict`, `PrivateTmp`, `NoNewPrivileges`,
@@ -25,10 +25,10 @@ Both units:
 
 ```bash
 sudo useradd --system --home /var/lib/sitehost --shell /usr/sbin/nologin sitehost
-sudo mkdir -p /opt/sitehost/bin /var/lib/sitehost /etc/sitehost
+sudo mkdir -p /opt/sitehost/bin /var/lib/sitehost /etc/platform
 # VM1 only: sudo mkdir -p /srv/sitehost/sites /etc/nginx/sitehost
 sudo chown -R sitehost:sitehost /var/lib/sitehost /srv/sitehost /etc/nginx/sitehost
-sudo install -m 0640 -o root -g sitehost sitehost.env /etc/sitehost/sitehost.env
+sudo install -m 0640 -o root -g sitehost sitehost.env /etc/platform/platform.env
 sudo cp deploy/systemd/sitehost-*.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now sitehost-api        # on VM2

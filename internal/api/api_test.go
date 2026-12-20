@@ -19,21 +19,26 @@ import (
 )
 
 type testEnv struct {
-	api *httptest.Server
-	pub *httptest.Server
+	api     *httptest.Server
+	pub     *httptest.Server
+	srv     *Server
+	dataDir string
+	pubRoot string
 }
 
 func setup(t *testing.T) *testEnv {
 	t.Helper()
-	pubSvc, err := publisher.New(t.TempDir(), "localhost", "test-hmac-key-0123456789abcdef", nil)
+	pubRoot := t.TempDir()
+	pubSvc, err := publisher.New(pubRoot, "localhost", "test-hmac-key-0123456789abcdef", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	pub := httptest.NewServer(pubSvc.Handler())
 	t.Cleanup(pub.Close)
+	dataDir := t.TempDir()
 	cfg := &config.Config{
 		Env: "local", APIAddr: ":0", PublisherURL: pub.URL, Domain: "localhost",
-		DataDir: t.TempDir(), DevAuthSecret: "dev-secret", PublisherHMACKey: "test-hmac-key-0123456789abcdef",
+		DataDir: dataDir, DevAuthSecret: "dev-secret", PublisherHMACKey: "test-hmac-key-0123456789abcdef",
 		CORSOrigins: []string{"http://localhost:5173"}, WebDistDir: t.TempDir(),
 		GithubWebhookSecret: "webhook-secret",
 	}
@@ -46,7 +51,7 @@ func setup(t *testing.T) *testEnv {
 	srv.StartWorker(ctx)
 	api := httptest.NewServer(srv.Handler())
 	t.Cleanup(api.Close)
-	return &testEnv{api: api, pub: pub}
+	return &testEnv{api: api, pub: pub, srv: srv, dataDir: dataDir, pubRoot: pubRoot}
 }
 
 func (e *testEnv) do(t *testing.T, method, path, token string, body any) (int, map[string]any) {

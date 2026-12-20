@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -27,23 +28,28 @@ import (
 )
 
 type Server struct {
-	Cfg           *config.Config
-	Store         store.Store
-	Verifier      *auth.Verifier
-	Box           *secrets.Box
-	Github        *githubapp.Client
-	Logger        *slog.Logger
-	logs          *logHub
-	rateMu        sync.Mutex
-	rateHits      map[string][]time.Time
-	workerID      string
-	verifiedMu    sync.Mutex
-	verifiedCache map[string]verifiedEntry
+	Cfg              *config.Config
+	Store            store.Store
+	Verifier         *auth.Verifier
+	Box              *secrets.Box
+	Github           *githubapp.Client
+	GithubOIDCIssuer string // empty = production GitHub issuer; tests only
+	Logger           *slog.Logger
+	logs             *logHub
+	rateMu           sync.Mutex
+	rateHits         map[string][]time.Time
+	workerID         string
+	verifiedMu       sync.Mutex
+	verifiedCache    map[string]verifiedEntry
+	jtiMu            sync.Mutex
+	jtiSeen          map[string]string
+	createMu         sync.Mutex
 }
 
 type verifiedEntry struct {
-	verified bool
-	at       time.Time
+	verified    bool
+	githubLogin string
+	at          time.Time
 }
 
 func New(cfg *config.Config, st store.Store, logger *slog.Logger) (*Server, error) {
@@ -62,7 +68,7 @@ func New(cfg *config.Config, st store.Store, logger *slog.Logger) (*Server, erro
 			SupabaseURL: cfg.SupabaseURL, HS256Secret: cfg.SupabaseJWTSecret,
 			AllowDev: cfg.IsLocal(), DevSecret: cfg.DevAuthSecret,
 		},
-		Github:   &githubapp.Client{AppID: cfg.GithubAppID, PrivateKeyPath: cfg.GithubPrivateKeyPath},
+		Github:   &githubapp.Client{AppID: cfg.GithubAppID, PrivateKeyPath: cfg.GithubPrivateKeyPath, ClientID: cfg.GithubAppClientID, ClientSecret: cfg.GithubAppClientSecret},
 		logs:     newLogHub(filepath.Join(cfg.DataDir, "logs")),
 		rateHits: map[string][]time.Time{},
 		workerID: "worker-" + domain.NewID()[:8],
@@ -131,6 +137,9 @@ func (s *Server) rateLimit(limit int, window time.Duration) func(http.Handler) h
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ip := r.RemoteAddr
+			if host, _, err := net.SplitHostPort(ip); err == nil {
+				ip = host
+			}
 			if s.Cfg.TrustProxy {
 				if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
 					ip = strings.TrimSpace(strings.Split(fwd, ",")[0])
@@ -205,7 +214,7 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 		// user-controllable metadata. Dev tokens are local-only.
 		verified := claims.EmailVerified
 		if s.Cfg.SupabaseURL != "" && claims.Issuer != "sitehost-local-dev" {
-			verified = s.supabaseEmailVerified(token)
+			verified = s.supabaseIdentity(token).verified
 		}
 		role := "user"
 		if s.Cfg.IsAdminSubject(claims.Subject) || (verified && s.Cfg.IsAdminEmail(claims.Email)) ||
@@ -277,10 +286,10 @@ func (s *Server) Handler() http.Handler {
 		// Public / provider callbacks (own auth inside handlers).
 		r.With(s.rateLimit(20, time.Minute)).Post("/dev/login", s.handleDevLogin)
 		r.With(s.rateLimit(120, time.Minute)).Post("/github/webhook", s.handleGithubWebhook)
-		r.Post("/builder/prepare", s.handleBuilderPrepare)
-		r.Post("/builder/publish-token", s.handleBuilderPublishToken)
-		r.Post("/builder/complete", s.handleBuilderComplete)
-		r.Post("/builder/failed", s.handleBuilderFailed)
+		r.With(s.rateLimit(60, time.Minute)).Post("/builder/prepare", s.handleBuilderPrepare)
+		r.With(s.rateLimit(60, time.Minute)).Post("/builder/publish-token", s.handleBuilderPublishToken)
+		r.With(s.rateLimit(60, time.Minute)).Post("/builder/complete", s.handleBuilderComplete)
+		r.With(s.rateLimit(60, time.Minute)).Post("/builder/failed", s.handleBuilderFailed)
 		r.Get("/builder/source/{id}", s.handleBuilderSource)
 
 		r.Group(func(r chi.Router) {
@@ -315,6 +324,7 @@ func (s *Server) Handler() http.Handler {
 
 			r.Get("/github/status", s.handleGithubStatus)
 			r.Post("/github/installations", s.handleCreateInstallation)
+			r.Post("/github/installations/oauth", s.handleClaimInstallationsOAuth)
 			r.Get("/github/repositories", s.handleListRepositories)
 			r.Post("/github/repositories", s.handleCreateRepository)
 
@@ -326,6 +336,8 @@ func (s *Server) Handler() http.Handler {
 				r.Get("/admin/deployments", s.handleAdminDeployments)
 				r.Get("/admin/audit", s.handleAdminAudit)
 				r.Post("/admin/projects/{id}/suspend", s.handleAdminSuspend(true))
+				r.Post("/admin/projects/{id}/quota", s.handleAdminQuota)
+				r.Post("/admin/deployments/{id}/cancel", s.handleAdminCancelDeployment)
 				r.Post("/admin/projects/{id}/unsuspend", s.handleAdminSuspend(false))
 			})
 		})
@@ -363,7 +375,7 @@ var _ = fmt.Sprintf
 
 // supabaseEmailVerified asks Supabase Auth (server-side) whether the token's
 // user has a confirmed email. Cached 5 minutes per subject.
-func (s *Server) supabaseEmailVerified(token string) bool {
+func (s *Server) supabaseIdentity(token string) verifiedEntry {
 	// Cache key is a hash-free prefix of the token subject segment is unsafe;
 	// use the full token's last segment as an opaque cache key.
 	key := token
@@ -374,12 +386,20 @@ func (s *Server) supabaseEmailVerified(token string) bool {
 	if s.verifiedCache == nil {
 		s.verifiedCache = map[string]verifiedEntry{}
 	}
+	if len(s.verifiedCache) > 10000 {
+		for k, e := range s.verifiedCache {
+			if time.Since(e.at) > 5*time.Minute {
+				delete(s.verifiedCache, k)
+			}
+		}
+	}
 	if e, ok := s.verifiedCache[key]; ok && time.Since(e.at) < 5*time.Minute {
 		s.verifiedMu.Unlock()
-		return e.verified
+		return e
 	}
 	s.verifiedMu.Unlock()
 	verified := false
+	githubLogin := ""
 	req, err := http.NewRequest(http.MethodGet, s.Cfg.SupabaseURL+"/auth/v1/user", nil)
 	if err == nil {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -392,14 +412,26 @@ func (s *Server) supabaseEmailVerified(token string) bool {
 			var user struct {
 				EmailConfirmedAt *string `json:"email_confirmed_at"`
 				ConfirmedAt      *string `json:"confirmed_at"`
+				Identities       []struct {
+					Provider     string `json:"provider"`
+					IdentityData struct {
+						UserName string `json:"user_name"`
+					} `json:"identity_data"`
+				} `json:"identities"`
 			}
 			if resp.StatusCode == 200 && json.NewDecoder(resp.Body).Decode(&user) == nil {
 				verified = user.EmailConfirmedAt != nil || user.ConfirmedAt != nil
+				for _, id := range user.Identities {
+					if id.Provider == "github" {
+						githubLogin = id.IdentityData.UserName
+					}
+				}
 			}
 		}
 	}
 	s.verifiedMu.Lock()
-	s.verifiedCache[key] = verifiedEntry{verified: verified, at: time.Now()}
+	entry := verifiedEntry{verified: verified, githubLogin: githubLogin, at: time.Now()}
+	s.verifiedCache[key] = entry
 	s.verifiedMu.Unlock()
-	return verified
+	return entry
 }

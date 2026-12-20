@@ -42,3 +42,7 @@ done and verified, not intentions.
   publisher secret split, dotfile stripping, storage accounting, multipart
   cleanup). Regression tests added. Migrations applied + store integration
   test passed on disposable embedded Postgres 16.4.
+- 2026-12-19 lead: private repo github.com/prashantshirk/sitehost created
+  (connector create 403, created via owner Chrome), 131-file snapshot pushed
+  to main a69987089432acdcad26522cde7f1eb4cafa81ca, verified via list_commits
+  + README fetch. No .github/workflows in repo; no workflow ran.

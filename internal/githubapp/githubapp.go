@@ -42,8 +42,11 @@ func VerifyWebhook(secret string, body []byte, signatureHeader string) bool {
 type Client struct {
 	AppID          string
 	PrivateKeyPath string
+	ClientID       string // GitHub App OAuth client id (org claiming)
+	ClientSecret   string
 	HTTPClient     *http.Client
 	BaseURL        string // overridable for tests
+	OAuthBaseURL   string // overridable for tests
 }
 
 func (c *Client) base() string {
@@ -260,4 +263,142 @@ func (c *Client) GetInstallation(ctx context.Context, installationID int64) (str
 		return "", err
 	}
 	return out.Account.Login, nil
+}
+
+// ExchangeOAuthCode swaps a GitHub OAuth code for a user access token.
+// Used to claim organization installations: GitHub itself proves the user
+// can access those installations via ListUserInstallations.
+func (c *Client) ExchangeOAuthCode(ctx context.Context, code string) (string, error) {
+	base := c.OAuthBaseURL
+	if base == "" {
+		base = "https://github.com"
+	}
+	body, _ := json.Marshal(map[string]string{
+		"client_id": c.ClientID, "client_secret": c.ClientSecret, "code": code,
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		strings.TrimRight(base, "/")+"/login/oauth/access_token", bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var out struct {
+		AccessToken string `json:"access_token"`
+		Error       string `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.AccessToken == "" {
+		return "", fmt.Errorf("oauth exchange failed: %s", out.Error)
+	}
+	return out.AccessToken, nil
+}
+
+type UserInstallation struct {
+	ID           int64
+	AccountLogin string
+	AccountType  string // User | Organization
+}
+
+// ListUserInstallations returns installations the OAuth user can access,
+// including organizations they administer.
+func (c *Client) ListUserInstallations(ctx context.Context, userToken string) ([]UserInstallation, error) {
+	var list []UserInstallation
+	for page := 1; ; page++ {
+		url := fmt.Sprintf("%s/user/installations?per_page=100&page=%d", c.base(), page)
+		status, raw, err := c.do(ctx, http.MethodGet, url, userToken, nil)
+		if err != nil {
+			return nil, err
+		}
+		if status != http.StatusOK {
+			return nil, fmt.Errorf("list user installations failed with status %d", status)
+		}
+		var out struct {
+			TotalCount    int `json:"total_count"`
+			Installations []struct {
+				ID      int64 `json:"id"`
+				Account struct {
+					Login string `json:"login"`
+					Type  string `json:"type"`
+				} `json:"account"`
+			} `json:"installations"`
+		}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, err
+		}
+		for _, in := range out.Installations {
+			list = append(list, UserInstallation{ID: in.ID, AccountLogin: in.Account.Login, AccountType: in.Account.Type})
+		}
+		if len(out.Installations) < 100 || (out.TotalCount > 0 && len(list) >= out.TotalCount) {
+			break
+		}
+	}
+	return list, nil
+}
+
+// UserLogin returns the OAuth user's GitHub login.
+func (c *Client) UserLogin(ctx context.Context, userToken string) (string, error) {
+	status, raw, err := c.do(ctx, http.MethodGet, c.base()+"/user", userToken, nil)
+	if err != nil || status != http.StatusOK {
+		return "", fmt.Errorf("get user failed with status %d", status)
+	}
+	var out struct {
+		Login string `json:"login"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return "", err
+	}
+	return out.Login, nil
+}
+
+// IsOrgAdmin reports whether the OAuth user is an admin of the org.
+// Read-only org members must never claim the org installation.
+func (c *Client) IsOrgAdmin(ctx context.Context, userToken, org string) (bool, error) {
+	status, raw, err := c.do(ctx, http.MethodGet, c.base()+"/user/memberships/orgs/"+org, userToken, nil)
+	if err != nil {
+		return false, err
+	}
+	if status != http.StatusOK {
+		return false, nil
+	}
+	var out struct {
+		Role  string `json:"role"`
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return false, err
+	}
+	return out.Role == "admin" && out.State == "active", nil
+}
+
+// ListUserInstallationRepos returns only repos the OAuth user can access
+// under an installation, never the full installation repo list.
+func (c *Client) ListUserInstallationRepos(ctx context.Context, userToken string, installationID int64) ([]Repo, error) {
+	url := fmt.Sprintf("%s/user/installations/%d/repositories?per_page=100", c.base(), installationID)
+	status, raw, err := c.do(ctx, http.MethodGet, url, userToken, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("list user installation repos failed with status %d", status)
+	}
+	var out struct {
+		Repositories []struct {
+			ID            int64  `json:"id"`
+			FullName      string `json:"full_name"`
+			DefaultBranch string `json:"default_branch"`
+		} `json:"repositories"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	repos := make([]Repo, 0, len(out.Repositories))
+	for _, r := range out.Repositories {
+		repos = append(repos, Repo{ID: r.ID, FullName: r.FullName, DefaultBranch: r.DefaultBranch})
+	}
+	return repos, nil
 }

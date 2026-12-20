@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,6 +29,20 @@ func (h *logHub) path(deploymentID string) string {
 }
 
 func (h *logHub) Append(deploymentID, line string, knownSecrets ...string) {
+	// One physical line per log entry: strip embedded newlines/control
+	// chars so build output cannot forge platform log lines.
+	line = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' {
+			return ' '
+		}
+		if r < 0x20 {
+			return -1
+		}
+		return r
+	}, line)
+	if len(line) > 8192 {
+		line = line[:8192] + "…[truncated]"
+	}
 	line = secrets.Redact(line, knownSecrets...)
 	stamped := time.Now().UTC().Format("15:04:05") + " " + line
 	h.mu.Lock()
@@ -62,14 +77,23 @@ func (h *logHub) Lines(deploymentID string) []string {
 	return lines
 }
 
+// Subscribe returns nil when caps are hit (20 per deployment, 200 total)
+// so log streaming cannot exhaust file descriptors.
 func (h *logHub) Subscribe(deploymentID string) chan string {
-	ch := make(chan string, 128)
 	h.mu.Lock()
+	defer h.mu.Unlock()
+	total := 0
+	for _, m := range h.subs {
+		total += len(m)
+	}
+	if total >= 200 || len(h.subs[deploymentID]) >= 20 {
+		return nil
+	}
+	ch := make(chan string, 128)
 	if h.subs[deploymentID] == nil {
 		h.subs[deploymentID] = map[chan string]bool{}
 	}
 	h.subs[deploymentID][ch] = true
-	h.mu.Unlock()
 	return ch
 }
 

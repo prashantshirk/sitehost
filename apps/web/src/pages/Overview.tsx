@@ -20,7 +20,7 @@ export default function Overview() {
   if (error || !data) return <ErrorState message={error ?? 'No data.'} onRetry={reload} />;
 
   const { usage, projects, github, deployments } = data;
-  const queued = deployments.filter((d) => d.status === 'queued').length;
+  const queued = usage.queuedJobs ?? deployments.filter((d) => d.status === 'queued').length;
   const running = deployments.filter((d) => d.status === 'building' || d.status === 'publishing').length;
 
   return (
@@ -43,6 +43,12 @@ export default function Overview() {
           <p className="text-sm text-muted-foreground">Deployments</p>
           <p className="mt-1 text-3xl font-semibold">{usage.deploymentsTotal}</p>
           <p className="mt-1 text-xs text-muted-foreground">all time</p>
+          <p className="mt-3 border-t border-border pt-3 text-sm">
+            Bandwidth: {usage.bandwidthMeasured && typeof usage.bandwidthBytes === 'number'
+              && Number.isFinite(usage.bandwidthBytes) && usage.bandwidthBytes >= 0
+              ? <span className="font-medium">{formatBytes(usage.bandwidthBytes)} measured</span>
+              : <span className="text-muted-foreground">not measured yet</span>}
+          </p>
         </section>
         <section className={cardCls} aria-label="Queue and GitHub">
           <p className="text-sm text-muted-foreground">Queue</p>
@@ -50,8 +56,8 @@ export default function Overview() {
           <p className="mt-1 text-xs text-muted-foreground">{queued} queued · {running} running</p>
           <p className="mt-3 border-t border-border pt-3 text-sm">
             GitHub: {github.configured
-              ? <span className="font-medium text-green-600 dark:text-green-400">connected</span>
-              : <span className="text-muted-foreground">not configured{github.installUrl ? <> — <a className="underline" href={github.installUrl}>install the app</a></> : ''}</span>}
+              ? <span className="font-medium">app configured{github.installUrl ? <> — <a className="underline" href={github.installUrl}>install / manage</a></> : ''}</span>
+              : <span className="text-muted-foreground">not configured</span>}
           </p>
         </section>
       </div>

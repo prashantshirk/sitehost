@@ -81,13 +81,13 @@ func (s *Postgres) ListProfiles(ctx context.Context) ([]*domain.Profile, error) 
 	return out, rows.Err()
 }
 
-const projectCols = `id,owner_id,name,slug,framework,root_dir,package_manager,node_version,spa_fallback,status,storage_bytes,current_deployment_id,deleted_at,created_at,updated_at`
+const projectCols = `id,owner_id,name,slug,framework,root_dir,package_manager,node_version,spa_fallback,status,storage_bytes,current_deployment_id,deleted_at,created_at,updated_at,quota_storage_bytes_override`
 
 func scanProject(row pgx.Row) (*domain.Project, error) {
 	var p domain.Project
 	var fw string
 	var current *string
-	err := row.Scan(&p.ID, &p.OwnerID, &p.Name, &p.Slug, &fw, &p.RootDir, &p.PackageManager, &p.NodeVersion, &p.SPAFallback, &p.Status, &p.StorageBytes, &current, &p.DeletedAt, &p.CreatedAt, &p.UpdatedAt)
+	err := row.Scan(&p.ID, &p.OwnerID, &p.Name, &p.Slug, &fw, &p.RootDir, &p.PackageManager, &p.NodeVersion, &p.SPAFallback, &p.Status, &p.StorageBytes, &current, &p.DeletedAt, &p.CreatedAt, &p.UpdatedAt, &p.QuotaStorageOverride)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -177,8 +177,8 @@ func (s *Postgres) UpdateProject(ctx context.Context, p *domain.Project) error {
 	if p.CurrentDeploymentID != "" {
 		current = p.CurrentDeploymentID
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE projects SET name=$2,framework=$3,root_dir=$4,package_manager=$5,node_version=$6,spa_fallback=$7,status=$8,storage_bytes=$9,current_deployment_id=$10,deleted_at=$11,updated_at=now() WHERE id=$1`,
-		p.ID, p.Name, string(p.Framework), p.RootDir, p.PackageManager, p.NodeVersion, p.SPAFallback, p.Status, p.StorageBytes, current, p.DeletedAt)
+	tag, err := s.pool.Exec(ctx, `UPDATE projects SET name=$2,framework=$3,root_dir=$4,package_manager=$5,node_version=$6,spa_fallback=$7,status=$8,storage_bytes=$9,current_deployment_id=$10,deleted_at=$11,quota_storage_bytes_override=$12,updated_at=now() WHERE id=$1`,
+		p.ID, p.Name, string(p.Framework), p.RootDir, p.PackageManager, p.NodeVersion, p.SPAFallback, p.Status, p.StorageBytes, current, p.DeletedAt, p.QuotaStorageOverride)
 	if err == nil && tag.RowsAffected() == 0 {
 		return domain.ErrNotFound
 	}
@@ -279,7 +279,7 @@ func (s *Postgres) ClaimNextJob(ctx context.Context, workerID string) (*domain.J
 		  SELECT id FROM deployment_jobs, lock
 		  WHERE lock.ok AND state='queued'
 		    AND NOT EXISTS (SELECT 1 FROM deployment_jobs WHERE state='running')
-		  ORDER BY created_at ASC LIMIT 1 FOR UPDATE SKIP LOCKED
+		  ORDER BY seq ASC LIMIT 1 FOR UPDATE SKIP LOCKED
 		)
 		UPDATE deployment_jobs j SET state='running', locked_at=now(), locked_by=$1, attempts=attempts+1
 		FROM next WHERE j.id=next.id
@@ -307,8 +307,13 @@ func (s *Postgres) QueuedCount(ctx context.Context) (int, error) {
 	return n, err
 }
 func (s *Postgres) RecoverStaleJobs(ctx context.Context) (int, error) {
-	tag, err := s.pool.Exec(ctx, `UPDATE deployment_jobs SET state='queued', locked_at=NULL, locked_by=NULL
-		WHERE state='running' AND locked_at < now() - interval '30 minutes'`)
+	tag, err := s.pool.Exec(ctx, `WITH stale AS (
+		  UPDATE deployment_jobs SET state='queued', locked_at=NULL, locked_by=NULL
+		  WHERE state='running' AND locked_at < now() - interval '30 minutes'
+		  RETURNING deployment_id)
+		UPDATE deployments d SET status='queued', started_at=NULL
+		FROM stale WHERE d.id = stale.deployment_id
+		  AND d.status IN ('building','publishing')`)
 	return int(tag.RowsAffected()), err
 }
 
@@ -461,7 +466,7 @@ func (s *Postgres) UpsertRepository(ctx context.Context, r *domain.GithubReposit
 	return s.pool.QueryRow(ctx, `INSERT INTO github_repositories (id,installation_id,owner_id,github_repo_id,full_name,default_branch,production_branch,project_id)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
 		ON CONFLICT (github_repo_id) DO UPDATE SET full_name=EXCLUDED.full_name, default_branch=EXCLUDED.default_branch,
-		  production_branch=EXCLUDED.production_branch, project_id=EXCLUDED.project_id
+		  production_branch=github_repositories.production_branch, project_id=COALESCE(github_repositories.project_id, EXCLUDED.project_id)
 		  WHERE github_repositories.owner_id=EXCLUDED.owner_id
 		RETURNING id`, r.ID, r.InstallationID, r.OwnerID, r.GithubRepoID, r.FullName, r.DefaultBranch, r.ProductionBranch, project).Scan(&r.ID)
 }

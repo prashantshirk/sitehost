@@ -19,6 +19,7 @@ type Claims struct {
 	Action       string `json:"act"` // publish|rollback|pause|resume|delete|artifact|source|complete|admin
 	DeploymentID string `json:"dep,omitempty"`
 	Slug         string `json:"slug,omitempty"`
+	OutputSHA256 string `json:"sha,omitempty"`
 	Nonce        string `json:"nonce"`
 	ExpiresAt    int64  `json:"exp"`
 	IssuedAt     int64  `json:"iat"`

@@ -273,10 +273,14 @@ func MintDevToken(secret, subject, email, name string, ttl time.Duration) (strin
 	return input + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
 }
 
+const DefaultGithubOIDCIssuer = "https://token.actions.githubusercontent.com"
+
 // VerifyOIDC verifies a GitHub Actions OIDC token against GitHub's JWKS and
 // returns its claims. Used so the builder workflow needs no stored platform secret.
-func VerifyOIDC(token, audience, expectedRepo string, client *http.Client) (map[string]any, error) {
-	v := &Verifier{SupabaseURL: "https://token.actions.githubusercontent.com", HTTPClient: client}
+func VerifyOIDC(token, audience, expectedRepo, issuer string, client *http.Client) (map[string]any, error) {
+	if issuer == "" {
+		issuer = DefaultGithubOIDCIssuer
+	}
 	// Reuse JWKS machinery with a different issuer shape: fetch directly.
 	header, payload, input, sig, err := parseParts(token)
 	if err != nil {
@@ -287,17 +291,16 @@ func VerifyOIDC(token, audience, expectedRepo string, client *http.Client) (map[
 	}
 	kid, _ := header["kid"].(string)
 	// GitHub JWKS lives at /.well-known/jwks (not /auth/v1/...), so fetch manually.
-	key, err := fetchGithubKey(kid, client)
+	key, err := fetchGithubKey(kid, issuer, client)
 	if err != nil {
 		return nil, err
 	}
-	_ = v
 	digest := sha256.Sum256([]byte(input))
 	rsaKey, ok := key.(*rsa.PublicKey)
 	if !ok || rsa.VerifyPKCS1v15(rsaKey, crypto.SHA256, digest[:], sig) != nil {
 		return nil, ErrInvalidToken
 	}
-	if payload["iss"] != "https://token.actions.githubusercontent.com" {
+	if payload["iss"] != issuer {
 		return nil, ErrInvalidToken
 	}
 	if aud, _ := payload["aud"].(string); audience != "" && aud != audience {
@@ -313,23 +316,27 @@ func VerifyOIDC(token, audience, expectedRepo string, client *http.Client) (map[
 }
 
 var (
-	ghMu    sync.Mutex
-	ghCache map[string]crypto.PublicKey
-	ghAt    time.Time
+	ghMu     sync.Mutex
+	ghCache  map[string]crypto.PublicKey
+	ghAt     time.Time
+	ghIssuer string
 )
 
-func fetchGithubKey(kid string, client *http.Client) (crypto.PublicKey, error) {
+func fetchGithubKey(kid, issuer string, client *http.Client) (crypto.PublicKey, error) {
 	ghMu.Lock()
 	defer ghMu.Unlock()
-	if ghCache != nil && time.Since(ghAt) < 10*time.Minute {
+	if ghCache != nil && ghIssuer == issuer && time.Since(ghAt) < 10*time.Minute {
 		if k, ok := ghCache[kid]; ok {
 			return k, nil
+		}
+		if time.Since(ghAt) < time.Minute {
+			return nil, ErrInvalidToken // unknown kid: throttle refetch
 		}
 	}
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Second}
 	}
-	resp, err := client.Get("https://token.actions.githubusercontent.com/.well-known/jwks")
+	resp, err := client.Get(issuer + "/.well-known/jwks")
 	if err != nil {
 		return nil, err
 	}
@@ -360,7 +367,7 @@ func fetchGithubKey(kid string, client *http.Client) (crypto.PublicKey, error) {
 		}
 		cache[k.Kid] = &rsa.PublicKey{N: new(big.Int).SetBytes(nb), E: e}
 	}
-	ghCache, ghAt = cache, time.Now()
+	ghCache, ghAt, ghIssuer = cache, time.Now(), issuer
 	key, ok := cache[kid]
 	if !ok {
 		return nil, ErrInvalidToken
