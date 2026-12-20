@@ -127,10 +127,20 @@ export default function DeploymentDetail() {
           )}
           {!active && (
             <>
-              <button type="button" className={btnSecondary} onClick={() => act(() => endpoints.redeploy(id))}>Redeploy</button>
-              {d.status === 'success' && (
-                <ConfirmButton label="Roll back to this" confirmLabel="Yes, roll back" className={btnSecondary}
-                  onConfirm={() => act(() => endpoints.rollback(id))} />
+              {d.status === 'success' ? (
+                <>
+                  <button type="button" className={btnSecondary} onClick={() => act(() => endpoints.redeploy(id))}>Redeploy</button>
+                  <ConfirmButton label="Roll back to this" confirmLabel="Yes, roll back" className={btnSecondary}
+                    onConfirm={() => act(() => endpoints.rollback(id))} />
+                </>
+              ) : (
+                <button type="button" className={btnSecondary} onClick={() => {
+                  if (d.source === 'github') {
+                    act(() => endpoints.redeploy(id));
+                  } else {
+                    navigate(`/projects/${d.projectId}`, { state: { notice: 'Upload your ZIP file to retry this deployment.' } });
+                  }
+                }}>Retry</button>
               )}
             </>
           )}

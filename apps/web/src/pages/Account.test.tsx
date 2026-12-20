@@ -10,12 +10,15 @@ const auth = vi.hoisted(() => ({
   signOut: vi.fn(async () => {}),
   linkIdentity: vi.fn(async () => {}),
   resendVerification: vi.fn(async () => {}),
+  refreshUser: vi.fn(async () => {}),
 }));
 
 vi.mock('../lib/auth', () => ({ useAuth: () => auth }));
 const apiMock = vi.hoisted(() => vi.fn(async () => ({})));
+const updateMeMock = vi.hoisted(() => vi.fn(async () => ({})));
 vi.mock('../lib/api', () => ({
   api: apiMock,
+  endpoints: { updateMe: updateMeMock },
   errorMessage: (err: unknown) => (err instanceof Error ? err.message : 'Something went wrong.'),
 }));
 
@@ -87,9 +90,15 @@ describe('Account page', () => {
     await waitFor(() => expect(auth.signOut).toHaveBeenCalled());
   });
 
-  it('renders profile details', () => {
+  it('renders profile details and allows editing name', async () => {
     renderPage();
-    expect(screen.getByText('Prashant')).toBeInTheDocument();
+    const input = screen.getByLabelText('Name');
+    expect(input).toHaveValue('Prashant');
     expect(screen.getByText('a@b.com')).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: 'Prashant S' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(updateMeMock).toHaveBeenCalledWith({ name: 'Prashant S', avatarUrl: '' }));
+    expect(auth.refreshUser).toHaveBeenCalled();
   });
 });

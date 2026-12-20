@@ -124,6 +124,7 @@ type Profile struct {
 	ID            string     `json:"id"`
 	Email         string     `json:"email"`
 	Name          string     `json:"name"`
+	AvatarURL     string     `json:"avatarUrl,omitempty"`
 	Role          string     `json:"role"` // user | admin
 	EmailVerified bool       `json:"emailVerified"`
 	SuspendedAt   *time.Time `json:"suspendedAt,omitempty"`

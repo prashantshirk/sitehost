@@ -71,6 +71,61 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, profileFrom(r))
 }
 
+func validAvatarURL(raw string) bool {
+	if raw == "" {
+		return true
+	}
+	if strings.HasPrefix(raw, "https://") && len(raw) <= 2048 {
+		return true
+	}
+	for _, prefix := range []string{
+		"data:image/png;base64,",
+		"data:image/jpeg;base64,",
+		"data:image/webp;base64,",
+		"data:image/gif;base64,",
+	} {
+		if strings.HasPrefix(raw, prefix) && len(raw) <= 350*1024 {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
+	p := profileFrom(r)
+	var req struct {
+		Name      *string `json:"name"`
+		AvatarURL *string `json:"avatarUrl"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	name := p.Name
+	if req.Name != nil {
+		trimmed := strings.TrimSpace(*req.Name)
+		if trimmed == "" || len(trimmed) > 100 {
+			writeErr(w, r, 422, "validation", "name must be 1-100 characters")
+			return
+		}
+		name = trimmed
+	}
+	avatarURL := p.AvatarURL
+	if req.AvatarURL != nil {
+		trimmed := strings.TrimSpace(*req.AvatarURL)
+		if !validAvatarURL(trimmed) {
+			writeErr(w, r, 422, "validation", "avatar must be an https URL or an image (png/jpeg/webp/gif) under 250 KB")
+			return
+		}
+		avatarURL = trimmed
+	}
+	updated, err := s.Store.UpdateProfile(r.Context(), p.ID, name, avatarURL)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, 200, updated)
+}
+
 func (s *Server) handleDeleteMe(w http.ResponseWriter, r *http.Request) {
 	p := profileFrom(r)
 	now := time.Now().UTC()
@@ -202,10 +257,16 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	includeDeleted := r.URL.Query().Get("include_deleted") == "true"
+	out := make([]*domain.Project, 0, len(projects))
 	for _, p := range projects {
+		if !includeDeleted && p.Status == "deleted" {
+			continue
+		}
 		s.decorate(p)
+		out = append(out, p)
 	}
-	writeJSON(w, 200, projects)
+	writeJSON(w, 200, out)
 }
 
 type projectRequest struct {

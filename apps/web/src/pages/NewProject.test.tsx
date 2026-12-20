@@ -155,7 +155,9 @@ describe('NewProject GitHub tab', () => {
     fireEvent.click(screen.getByRole('tab', { name: /Import Git Repository/ }));
 
     fireEvent.click(await screen.findByRole('button', { name: 'Select' }));
-    expect(await screen.findByText('Auto-detected: react-vite · pnpm')).toBeInTheDocument();
+    expect(await screen.findByText('Auto-detected: React (Vite) · pnpm')).toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'React (Vite)' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Configure build settings/ }));
     expect(screen.getByRole('radio', { name: 'React (Vite)' })).toHaveAttribute('aria-checked', 'true');
   });
 });

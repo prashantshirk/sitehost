@@ -5,7 +5,7 @@ export type DeploymentSource = 'zip' | 'github' | 'rollback' | 'redeploy';
 export type Framework = 'plain' | 'react-vite' | 'vue-vite' | 'svelte-vite' | 'astro' | 'angular';
 export type PackageManager = 'npm' | 'pnpm' | 'yarn';
 
-export interface User { id: string; email: string; name: string; role: Role; emailVerified: boolean; createdAt: string; }
+export interface User { id: string; email: string; name: string; avatarUrl?: string; role: Role; emailVerified: boolean; createdAt: string; }
 export interface Project {
   id: string; ownerId: string; name: string; slug: string; framework: Framework | string;
   rootDir: string; packageManager: PackageManager | string; nodeVersion: string; spaFallback: boolean;

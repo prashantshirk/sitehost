@@ -5,7 +5,7 @@ import { useAuth } from './lib/auth';
 import { useTheme } from './lib/theme';
 import { Spinner } from './components/shared';
 import { LogoMark } from './components/Logo';
-import { Avatar, AvatarFallback } from './components/ui/avatar';
+import { Avatar, AvatarFallback, AvatarImage } from './components/ui/avatar';
 import { Button } from './components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './components/ui/dialog';
 import {
@@ -94,7 +94,6 @@ function Layout() {
     { to: '/projects', label: 'Projects', end: false },
     { to: '/deployments', label: 'Deployments', end: false },
     { to: '/notifications', label: 'Notifications', end: false },
-    { to: '/account', label: 'Settings', end: false },
     ...(user?.role === 'admin' ? [{ to: '/admin', label: 'Admin', end: false }] : []),
   ];
   const initials = (user?.name || user?.email || '?').trim().slice(0, 2).toUpperCase();
@@ -112,7 +111,10 @@ function Layout() {
           </Link>
           <span className="hidden text-muted-foreground/50 sm:block" aria-hidden>/</span>
           <span className="hidden items-center gap-2 px-2 py-1.5 text-sm sm:flex" aria-label="Current account">
-            <Avatar className="h-5 w-5"><AvatarFallback className="text-[10px]">{initials}</AvatarFallback></Avatar>
+            <Avatar className="h-5 w-5">
+              {user?.avatarUrl && <AvatarImage src={user.avatarUrl} alt={user.name || user.email} className="object-cover" />}
+              <AvatarFallback className="text-[10px]">{initials}</AvatarFallback>
+            </Avatar>
             <span className="max-w-40 truncate font-medium">{user?.name || user?.email}</span>
           </span>
 
@@ -136,7 +138,10 @@ function Layout() {
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button type="button" aria-label="Account menu" className="ml-1 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                  <Avatar><AvatarFallback>{initials}</AvatarFallback></Avatar>
+                  <Avatar>
+                    {user?.avatarUrl && <AvatarImage src={user.avatarUrl} alt={user.name || user.email} className="object-cover" />}
+                    <AvatarFallback>{initials}</AvatarFallback>
+                  </Avatar>
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-56">

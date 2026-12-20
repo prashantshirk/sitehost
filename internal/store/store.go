@@ -11,6 +11,7 @@ import (
 
 type Store interface {
 	UpsertProfile(ctx context.Context, p *domain.Profile) error
+	UpdateProfile(ctx context.Context, id, name, avatarURL string) (*domain.Profile, error)
 	GetProfile(ctx context.Context, id string) (*domain.Profile, error)
 	GetProfileByEmail(ctx context.Context, email string) (*domain.Profile, error)
 	ListProfiles(ctx context.Context) ([]*domain.Profile, error)

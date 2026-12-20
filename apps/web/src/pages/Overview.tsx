@@ -6,9 +6,10 @@ import { btnPrimary, cardCls, DeploymentRow, EmptyState, ErrorState, PageHeader,
 
 export default function Overview() {
   const { data, error, loading, reload } = useAsync(async () => {
-    const [usage, projects, github] = await Promise.all([
+    const [usage, rawProjects, github] = await Promise.all([
       endpoints.usage(), endpoints.projects(), endpoints.githubStatus().catch(() => ({ configured: false, installUrl: undefined })),
     ]);
+    const projects = rawProjects.filter((p) => p.status !== 'deleted');
     const lists = await Promise.all(
       projects.slice(0, 10).map((p) => endpoints.projectDeployments(p.id).catch(() => [])),
     );

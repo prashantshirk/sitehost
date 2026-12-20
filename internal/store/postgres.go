@@ -37,11 +37,11 @@ func mapErr(err error) error {
 	return err
 }
 
-const profileCols = `id,email,name,role,email_verified,suspended_at,deleted_at,created_at,updated_at`
+const profileCols = `id,email,name,avatar_url,role,email_verified,suspended_at,deleted_at,created_at,updated_at`
 
 func scanProfile(row pgx.Row) (*domain.Profile, error) {
 	var p domain.Profile
-	err := row.Scan(&p.ID, &p.Email, &p.Name, &p.Role, &p.EmailVerified, &p.SuspendedAt, &p.DeletedAt, &p.CreatedAt, &p.UpdatedAt)
+	err := row.Scan(&p.ID, &p.Email, &p.Name, &p.AvatarURL, &p.Role, &p.EmailVerified, &p.SuspendedAt, &p.DeletedAt, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -49,14 +49,26 @@ func scanProfile(row pgx.Row) (*domain.Profile, error) {
 }
 
 func (s *Postgres) UpsertProfile(ctx context.Context, p *domain.Profile) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO profiles (id,email,name,role,email_verified,suspended_at,deleted_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7)
-		ON CONFLICT (id) DO UPDATE SET email=EXCLUDED.email, name=EXCLUDED.name,
+	_, err := s.pool.Exec(ctx, `INSERT INTO profiles (id,email,name,avatar_url,role,email_verified,suspended_at,deleted_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+		ON CONFLICT (id) DO UPDATE SET email=EXCLUDED.email,
+		  name=CASE WHEN profiles.name = '' THEN EXCLUDED.name ELSE profiles.name END,
+		  avatar_url=CASE WHEN profiles.avatar_url = '' THEN EXCLUDED.avatar_url ELSE profiles.avatar_url END,
 		  email_verified=EXCLUDED.email_verified, role=EXCLUDED.role,
 		  suspended_at=COALESCE(EXCLUDED.suspended_at, profiles.suspended_at),
 		  deleted_at=COALESCE(EXCLUDED.deleted_at, profiles.deleted_at),
-		  updated_at=now()`, p.ID, p.Email, p.Name, p.Role, p.EmailVerified, p.SuspendedAt, p.DeletedAt)
+		  updated_at=now()`, p.ID, p.Email, p.Name, p.AvatarURL, p.Role, p.EmailVerified, p.SuspendedAt, p.DeletedAt)
 	return err
+}
+func (s *Postgres) UpdateProfile(ctx context.Context, id, name, avatarURL string) (*domain.Profile, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE profiles SET name=$2, avatar_url=$3, updated_at=now() WHERE id=$1`, id, name, avatarURL)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, domain.ErrNotFound
+	}
+	return s.GetProfile(ctx, id)
 }
 func (s *Postgres) GetProfile(ctx context.Context, id string) (*domain.Profile, error) {
 	return scanProfile(s.pool.QueryRow(ctx, `SELECT `+profileCols+` FROM profiles WHERE id=$1`, id))

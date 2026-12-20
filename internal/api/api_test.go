@@ -365,3 +365,50 @@ func TestDeleteNeverPublishedProjectReleasesSlug(t *testing.T) {
 		t.Fatalf("recreate with released slug = %d, want 201", st)
 	}
 }
+
+func TestUpdateMeAndListProjectsExcludesDeleted(t *testing.T) {
+	env := setup(t)
+	tok := env.login(t, "profile@example.com")
+
+	st, me := env.do(t, "PATCH", "/api/me", tok, map[string]any{
+		"name":      "Prashant Updated",
+		"avatarUrl": "data:image/png;base64,iVBORw0KGgo=",
+	})
+	if st != 200 || me["name"] != "Prashant Updated" || me["avatarUrl"] != "data:image/png;base64,iVBORw0KGgo=" {
+		t.Fatalf("PATCH /api/me = %d %v", st, me)
+	}
+	st, me2 := env.do(t, "GET", "/api/me", tok, nil)
+	if st != 200 || me2["name"] != "Prashant Updated" || me2["avatarUrl"] != "data:image/png;base64,iVBORw0KGgo=" {
+		t.Fatalf("GET /api/me = %d %v", st, me2)
+	}
+	st, _ = env.do(t, "PATCH", "/api/me", tok, map[string]any{"avatarUrl": "javascript:alert(1)"})
+	if st != 422 {
+		t.Fatalf("invalid avatar = %d, want 422", st)
+	}
+
+	// Soft-deleted project must be hidden from GET /api/projects by default.
+	st, p1 := env.do(t, "POST", "/api/projects", tok, map[string]any{"name": "Keep", "slug": "keep-site"})
+	if st != 201 {
+		t.Fatalf("create p1 = %d", st)
+	}
+	st, p2 := env.do(t, "POST", "/api/projects", tok, map[string]any{"name": "Gone", "slug": "gone-site"})
+	if st != 201 {
+		t.Fatalf("create p2 = %d", st)
+	}
+	st, _ = env.do(t, "DELETE", "/api/projects/"+p2["id"].(string), tok, nil)
+	if st != 200 {
+		t.Fatalf("delete p2 = %d", st)
+	}
+	req, _ := http.NewRequest("GET", env.api.URL+"/api/projects", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var list []map[string]any
+	json.NewDecoder(resp.Body).Decode(&list)
+	if len(list) != 1 || list[0]["id"] != p1["id"] {
+		t.Fatalf("GET /api/projects = %v, want only p1", list)
+	}
+}

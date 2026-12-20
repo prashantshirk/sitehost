@@ -6,7 +6,7 @@ import type { Framework, PackageManager } from '../lib/types';
 import { btnPrimary, btnSecondary, cardCls, inputCls, labelCls, PageHeader, useAsync } from '../components/shared';
 import { MAX_ZIP_BYTES, validateZip } from '../components/ZipUpload';
 import { GithubIcon } from '../components/Logo';
-import { FileArchive } from 'lucide-react';
+import { ChevronDown, ChevronRight, FileArchive } from 'lucide-react';
 import { Switch } from '../components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 
@@ -40,6 +40,7 @@ export default function NewProject() {
   const [packageManager, setPackageManager] = useState<PackageManager>('npm');
   const [nodeVersion, setNodeVersion] = useState('22');
   const [spaFallback, setSpaFallback] = useState(false);
+  const [showBuildSettings, setShowBuildSettings] = useState(true);
   const [file, setFile] = useState<File | null>(null);
   const [repoId, setRepoId] = useState('');
   const [repoQuery, setRepoQuery] = useState('');
@@ -59,6 +60,12 @@ export default function NewProject() {
   const sErr = name || slugTouched ? slugError(effectiveSlug) : null;
   const selectedRepo = github.data?.repos.find((r) => r.id === repoId);
 
+  const switchTab = (next: 'zip' | 'github') => {
+    setTab(next);
+    if (next === 'zip') setShowBuildSettings(true);
+    else if (selectedRepo && detectNote) setShowBuildSettings(false);
+  };
+
   const selectRepo = (r: { id: string; fullName: string; defaultBranch: string; productionBranch?: string }) => {
     setRepoId(r.id);
     const targetBranch = r.productionBranch || r.defaultBranch;
@@ -71,7 +78,13 @@ export default function NewProject() {
           setFramework(cfg.framework);
           setPackageManager(cfg.packageManager);
           setSpaFallback(cfg.spaFallback);
-          setDetectNote(`Auto-detected: ${cfg.framework} · ${cfg.packageManager}`);
+          setShowBuildSettings(false);
+          if (cfg.framework === 'plain') {
+            setDetectNote('Detected: Static HTML / CSS / JS — no build step required');
+          } else {
+            const label = FRAMEWORKS.find((f) => f.value === cfg.framework)?.label ?? cfg.framework;
+            setDetectNote(`Auto-detected: ${label} · ${cfg.packageManager}`);
+          }
         } else {
           setDetectNote(null);
         }
@@ -130,13 +143,13 @@ export default function NewProject() {
     <>
       <PageHeader title="New project" description="Upload a ZIP of your site, or import a GitHub repository." />
       <div className="mb-6 grid max-w-2xl gap-3 sm:grid-cols-2" role="tablist" aria-label="Import method">
-        <button type="button" role="tab" aria-selected={tab === 'github'} onClick={() => setTab('github')}
+        <button type="button" role="tab" aria-selected={tab === 'github'} onClick={() => switchTab('github')}
           className={`rounded-md border bg-card p-5 text-left transition-colors hover:border-foreground/40 ${tab === 'github' ? 'border-foreground ring-1 ring-foreground' : ''}`}>
           <GithubIcon className="h-6 w-6" />
           <span className="mt-3 block font-medium">Import Git Repository</span>
           <span className="mt-1 block text-sm text-muted-foreground">Deploy automatically on every push.</span>
         </button>
-        <button type="button" role="tab" aria-selected={tab === 'zip'} onClick={() => setTab('zip')}
+        <button type="button" role="tab" aria-selected={tab === 'zip'} onClick={() => switchTab('zip')}
           className={`rounded-md border bg-card p-5 text-left transition-colors hover:border-foreground/40 ${tab === 'zip' ? 'border-foreground ring-1 ring-foreground' : ''}`}>
           <FileArchive className="h-6 w-6" aria-hidden />
           <span className="mt-3 block font-medium">Upload ZIP</span>
@@ -145,87 +158,8 @@ export default function NewProject() {
       </div>
 
       <form onSubmit={submit} className={`${cardCls} max-w-2xl space-y-5`}>
-        <div className="grid gap-5 sm:grid-cols-2">
-          <div>
-            <label htmlFor="name" className={labelCls}>Project name</label>
-            <input id="name" className={inputCls} value={name} required placeholder="My portfolio"
-              onChange={(e) => setName(e.target.value)} />
-          </div>
-          <div>
-            <label htmlFor="slug" className={labelCls}>Slug</label>
-            <input id="slug" className={`${inputCls} font-mono`} value={effectiveSlug} required
-              aria-invalid={!!sErr} aria-describedby="slug-help"
-              onChange={(e) => { setSlugTouched(true); setSlug(e.target.value.toLowerCase()); }} />
-            <p id="slug-help" className={`mt-1.5 text-xs ${sErr ? 'text-red-600 dark:text-red-400' : 'text-muted-foreground'}`}>
-              {sErr ?? <span className="font-mono">{effectiveSlug || 'your-project'}.{import.meta.env.VITE_PLATFORM_DOMAIN ?? 'yourdomain'}</span>}
-            </p>
-          </div>
-        </div>
-
-        <div className="grid gap-5 sm:grid-cols-2">
-          <div className="sm:col-span-2">
-            <span className={labelCls} id="framework-label">Framework preset</span>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3" role="radiogroup" aria-labelledby="framework-label">
-              {FRAMEWORKS.map((f) => (
-                <button key={f.value} type="button" role="radio" aria-checked={framework === f.value}
-                  onClick={() => setFramework(f.value)}
-                  className={`rounded-md border px-3 py-2.5 text-left text-sm transition-colors hover:border-foreground/40 ${framework === f.value ? 'border-foreground bg-muted/60 font-medium ring-1 ring-foreground' : 'bg-background'}`}>
-                  {f.label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div>
-            <label htmlFor="rootDir" className={labelCls}>Root directory</label>
-            <input id="rootDir" className={`${inputCls} font-mono`} value={rootDir} onChange={(e) => setRootDir(e.target.value)} placeholder="." />
-          </div>
-          <div>
-            <label htmlFor="pm" className={labelCls}>Package manager</label>
-            <Select value={packageManager} onValueChange={(v) => setPackageManager(v as PackageManager)}>
-              <SelectTrigger id="pm" aria-label="Package manager"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="npm">npm</SelectItem><SelectItem value="pnpm">pnpm</SelectItem><SelectItem value="yarn">yarn</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <div>
-            <label htmlFor="node" className={labelCls}>Node version</label>
-            <Select value={nodeVersion} onValueChange={setNodeVersion}>
-              <SelectTrigger id="node" aria-label="Node version"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="20">20</SelectItem><SelectItem value="22">22</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <label htmlFor="spa" className="text-sm font-medium">SPA fallback</label>
-            <p className="text-sm text-muted-foreground">Serve index.html for unknown paths (client-side routing).</p>
-          </div>
-          <Switch id="spa" checked={spaFallback} onCheckedChange={setSpaFallback} />
-        </div>
-
-        {tab === 'zip' ? (
-          <div className="border-t border-border pt-5">
-            <label htmlFor="zip" className={labelCls}>Site archive (optional — you can upload later)</label>
-            <input ref={fileRef} id="zip" type="file" accept=".zip,application/zip"
-              className="block w-full text-sm text-muted-foreground file:mr-3 file:rounded-md file:border file:border-input file:bg-card file:px-3 file:py-1.5 file:text-sm file:font-medium hover:file:bg-muted/60"
-              onChange={(e) => { const f = e.target.files?.[0] ?? null; setFile(f); setError(f ? validateZip(f) : null); }} />
-            <p className="mt-1.5 text-xs text-muted-foreground">.zip up to {formatBytes(MAX_ZIP_BYTES)}.</p>
-            {file && !error && <p className="mt-1 text-sm text-muted-foreground">{file.name} · {formatBytes(file.size)}</p>}
-            {progress !== null && (
-              <div className="mt-3">
-                <div className="h-2 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label="Upload progress" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
-                  <div className="h-full bg-green-600 transition-all" style={{ width: `${progress}%` }} />
-                </div>
-                <p className="mt-1.5 text-xs text-muted-foreground">Uploading… {progress}%</p>
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="space-y-4 border-t border-border pt-5">
+        {tab === 'github' ? (
+          <div className="space-y-4 border-b border-border pb-5">
             {github.loading ? <p className="text-sm text-muted-foreground">Checking GitHub connection…</p>
               : !github.data?.status.configured ? (
                 <p className="rounded-md bg-muted/60 px-3 py-2 text-sm text-muted-foreground ring-1 ring-inset ring-border">
@@ -278,7 +212,7 @@ export default function NewProject() {
                       onChange={(e) => {
                         const r = github.data?.repos.find((x) => x.id === e.target.value);
                         if (r) selectRepo(r);
-                        else { setRepoId(''); setDetectNote(null); }
+                        else { setRepoId(''); setDetectNote(null); setShowBuildSettings(true); }
                       }}>
                       <option value="">Choose a repository…</option>
                       {github.data.repos.map((r) => (
@@ -288,7 +222,16 @@ export default function NewProject() {
                       ))}
                     </select>
                   </div>
-                  {detectNote && <p className="text-xs text-green-700 dark:text-green-400" role="status">{detectNote}</p>}
+                  {detectNote && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-green-500/10 px-3 py-2 text-xs text-green-700 dark:text-green-400 ring-1 ring-inset ring-green-600/20" role="status">
+                      <span>{detectNote}</span>
+                      <button type="button" className="inline-flex items-center gap-1 font-medium underline underline-offset-2"
+                        onClick={() => setShowBuildSettings((s) => !s)}>
+                        {showBuildSettings ? <ChevronDown className="h-3.5 w-3.5" aria-hidden /> : <ChevronRight className="h-3.5 w-3.5" aria-hidden />}
+                        Configure build settings
+                      </button>
+                    </div>
+                  )}
                   <div>
                     <label htmlFor="branch" className={labelCls}>Production branch</label>
                     <input id="branch" className={`${inputCls} font-mono`} value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="main" />
@@ -296,6 +239,93 @@ export default function NewProject() {
                 </>
               )}
           </div>
+        ) : (
+          <div className="border-b border-border pb-5">
+            <label htmlFor="zip" className={labelCls}>Site archive (optional — you can upload later)</label>
+            <input ref={fileRef} id="zip" type="file" accept=".zip,application/zip"
+              className="block w-full text-sm text-muted-foreground file:mr-3 file:rounded-md file:border file:border-input file:bg-card file:px-3 file:py-1.5 file:text-sm file:font-medium hover:file:bg-muted/60"
+              onChange={(e) => { const f = e.target.files?.[0] ?? null; setFile(f); setError(f ? validateZip(f) : null); }} />
+            <p className="mt-1.5 text-xs text-muted-foreground">.zip up to {formatBytes(MAX_ZIP_BYTES)}.</p>
+            {file && !error && <p className="mt-1 text-sm text-muted-foreground">{file.name} · {formatBytes(file.size)}</p>}
+            {progress !== null && (
+              <div className="mt-3">
+                <div className="h-2 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label="Upload progress" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
+                  <div className="h-full bg-green-600 transition-all" style={{ width: `${progress}%` }} />
+                </div>
+                <p className="mt-1.5 text-xs text-muted-foreground">Uploading… {progress}%</p>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="grid gap-5 sm:grid-cols-2">
+          <div>
+            <label htmlFor="name" className={labelCls}>Project name</label>
+            <input id="name" className={inputCls} value={name} required placeholder="My portfolio"
+              onChange={(e) => setName(e.target.value)} />
+          </div>
+          <div>
+            <label htmlFor="slug" className={labelCls}>Slug</label>
+            <input id="slug" className={`${inputCls} font-mono`} value={effectiveSlug} required
+              aria-invalid={!!sErr} aria-describedby="slug-help"
+              onChange={(e) => { setSlugTouched(true); setSlug(e.target.value.toLowerCase()); }} />
+            <p id="slug-help" className={`mt-1.5 text-xs ${sErr ? 'text-red-600 dark:text-red-400' : 'text-muted-foreground'}`}>
+              {sErr ?? <span className="font-mono">{effectiveSlug || 'your-project'}.{import.meta.env.VITE_PLATFORM_DOMAIN ?? 'yourdomain'}</span>}
+            </p>
+          </div>
+        </div>
+
+        {(tab === 'zip' || showBuildSettings) && (
+          <>
+            <div className="grid gap-5 sm:grid-cols-2">
+              <div className="sm:col-span-2">
+                <span className={labelCls} id="framework-label">Framework preset</span>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3" role="radiogroup" aria-labelledby="framework-label">
+                  {FRAMEWORKS.map((f) => (
+                    <button key={f.value} type="button" role="radio" aria-checked={framework === f.value}
+                      onClick={() => setFramework(f.value)}
+                      className={`rounded-md border px-3 py-2.5 text-left text-sm transition-colors hover:border-foreground/40 ${framework === f.value ? 'border-foreground bg-muted/60 font-medium ring-1 ring-foreground' : 'bg-background'}`}>
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <label htmlFor="rootDir" className={labelCls}>Root directory</label>
+                <input id="rootDir" className={`${inputCls} font-mono`} value={rootDir} onChange={(e) => setRootDir(e.target.value)} placeholder="." />
+              </div>
+              {framework !== 'plain' && (
+                <>
+                  <div>
+                    <label htmlFor="pm" className={labelCls}>Package manager</label>
+                    <Select value={packageManager} onValueChange={(v) => setPackageManager(v as PackageManager)}>
+                      <SelectTrigger id="pm" aria-label="Package manager"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="npm">npm</SelectItem><SelectItem value="pnpm">pnpm</SelectItem><SelectItem value="yarn">yarn</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div>
+                    <label htmlFor="node" className={labelCls}>Node version</label>
+                    <Select value={nodeVersion} onValueChange={setNodeVersion}>
+                      <SelectTrigger id="node" aria-label="Node version"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="20">20</SelectItem><SelectItem value="22">22</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <label htmlFor="spa" className="text-sm font-medium">SPA fallback</label>
+                <p className="text-sm text-muted-foreground">Serve index.html for unknown paths (client-side routing).</p>
+              </div>
+              <Switch id="spa" checked={spaFallback} onCheckedChange={setSpaFallback} />
+            </div>
+          </>
         )}
 
         {error && <p className="text-sm text-red-600 dark:text-red-400" role="alert">{error}</p>}

@@ -44,6 +44,12 @@ func (m *Memory) UpsertProfile(_ context.Context, p *domain.Profile) error {
 	defer m.mu.Unlock()
 	if existing, ok := m.profiles[p.ID]; ok {
 		p.CreatedAt = existing.CreatedAt
+		if existing.Name != "" {
+			p.Name = existing.Name
+		}
+		if existing.AvatarURL != "" {
+			p.AvatarURL = existing.AvatarURL
+		}
 		// Role comes from current config/claims (revocable), but
 		// suspension/deletion state is sticky unless explicitly set.
 		if p.SuspendedAt == nil {
@@ -56,6 +62,18 @@ func (m *Memory) UpsertProfile(_ context.Context, p *domain.Profile) error {
 	p.UpdatedAt = time.Now().UTC()
 	m.profiles[p.ID] = cloneProfile(p)
 	return nil
+}
+func (m *Memory) UpdateProfile(_ context.Context, id, name, avatarURL string) (*domain.Profile, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, ok := m.profiles[id]
+	if !ok {
+		return nil, domain.ErrNotFound
+	}
+	p.Name = name
+	p.AvatarURL = avatarURL
+	p.UpdatedAt = time.Now().UTC()
+	return cloneProfile(p), nil
 }
 func (m *Memory) GetProfile(_ context.Context, id string) (*domain.Profile, error) {
 	m.mu.Lock()

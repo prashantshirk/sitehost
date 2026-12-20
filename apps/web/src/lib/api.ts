@@ -49,6 +49,8 @@ const post = <T,>(p: string, body?: unknown) =>
 export const endpoints = {
   devLogin: (email: string, name: string) => post<{ token: string; user: User }>('/api/dev/login', { email, name }),
   me: () => api<User>('/api/me'),
+  updateMe: (body: { name?: string; avatarUrl?: string }) =>
+    api<User>('/api/me', { method: 'PATCH', body: JSON.stringify(body) }),
   usage: () => api<Usage>('/api/usage'),
   notifications: () => api<Notification[]>('/api/notifications'),
   markNotificationRead: (id: string) => post<Notification>(`/api/notifications/${id}/read`),

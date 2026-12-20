@@ -296,6 +296,7 @@ func (s *Server) Handler() http.Handler {
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireAuth)
 			r.Get("/me", s.handleMe)
+			r.Patch("/me", s.handleUpdateMe)
 			r.Delete("/me", s.handleDeleteMe)
 			r.Get("/usage", s.handleUsage)
 			r.Get("/notifications", s.handleNotifications)

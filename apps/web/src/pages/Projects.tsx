@@ -17,6 +17,7 @@ export default function Projects() {
   const [status, setStatus] = useState('all');
 
   const filtered = useMemo(() => (data ?? []).filter((p) =>
+    p.status !== 'deleted' &&
     (status === 'all' || p.status === status) &&
     (`${p.name} ${p.slug} ${p.framework}`.toLowerCase().includes(query.toLowerCase())),
   ), [data, query, status]);
@@ -37,7 +38,6 @@ export default function Projects() {
             <option value="all">All statuses</option>
             <option value="active">Active</option>
             <option value="paused">Paused</option>
-            <option value="deleted">Deleted</option>
             <option value="suspended">Suspended</option>
           </select>
         </div>
