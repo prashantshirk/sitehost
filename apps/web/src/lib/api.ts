@@ -89,6 +89,8 @@ export const endpoints = {
       `/api/github/repositories/${id}/detect${qs ? `?${qs}` : ''}`,
     );
   },
+  githubRepositoryBranches: (id: string) =>
+    api<{ branches: string[] }>(`/api/github/repositories/${id}/branches`),
   linkGithubRepository: (body: Record<string, unknown>) => post<GithubRepository>('/api/github/repositories', body),
   adminOverview: () => api<AdminOverview>('/api/admin/overview'),
   adminUsers: () => api<User[]>('/api/admin/users'),

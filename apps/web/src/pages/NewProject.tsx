@@ -45,6 +45,8 @@ export default function NewProject() {
   const [repoId, setRepoId] = useState('');
   const [repoQuery, setRepoQuery] = useState('');
   const [branch, setBranch] = useState('');
+  const [branches, setBranches] = useState<string[]>([]);
+  const [branchesLoading, setBranchesLoading] = useState(false);
   const [detectNote, setDetectNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
@@ -70,6 +72,15 @@ export default function NewProject() {
     setRepoId(r.id);
     const targetBranch = r.productionBranch || r.defaultBranch;
     setBranch(targetBranch);
+    setBranches([targetBranch]);
+    setBranchesLoading(true);
+    endpoints.githubRepositoryBranches?.(r.id)
+      .then((res) => {
+        const list = res?.branches?.length ? res.branches : [targetBranch];
+        setBranches(list.includes(targetBranch) ? list : [targetBranch, ...list]);
+      })
+      .catch(() => setBranches([targetBranch]))
+      .finally(() => setBranchesLoading(false));
     if (!name) setName(r.fullName.split('/').pop() ?? '');
     setDetectNote('Detecting framework…');
     endpoints.detectGithubRepository?.(r.id, { branch: targetBranch, rootDir: rootDir.trim() || '.' })
@@ -218,7 +229,7 @@ export default function NewProject() {
                       onChange={(e) => {
                         const r = github.data?.repos.find((x) => x.id === e.target.value);
                         if (r) selectRepo(r);
-                        else { setRepoId(''); setDetectNote(null); setShowBuildSettings(true); }
+                        else { setRepoId(''); setBranches([]); setDetectNote(null); setShowBuildSettings(true); }
                       }}>
                       <option value="">Choose a repository…</option>
                       {github.data.repos.map((r) => (
@@ -239,8 +250,15 @@ export default function NewProject() {
                     </div>
                   )}
                   <div>
-                    <label htmlFor="branch" className={labelCls}>Production branch</label>
-                    <input id="branch" className={`${inputCls} font-mono`} value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="main" />
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <label htmlFor="branch" className="text-sm font-medium text-foreground">Production branch</label>
+                      {branchesLoading && <span className="text-xs text-muted-foreground">Loading branches…</span>}
+                    </div>
+                    <select id="branch" className={`${inputCls} font-mono`} value={branch} onChange={(e) => setBranch(e.target.value)}>
+                      {(branches.length ? branches : [branch || 'main']).map((b) => (
+                        <option key={b} value={b}>{b}</option>
+                      ))}
+                    </select>
                   </div>
                 </>
               )}

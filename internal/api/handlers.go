@@ -1065,6 +1065,31 @@ func (s *Server) handleDetectRepository(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, 200, cfg)
 }
 
+func (s *Server) handleListRepositoryBranches(w http.ResponseWriter, r *http.Request) {
+	repo, err := s.Store.GetRepository(r.Context(), chi.URLParam(r, "id"))
+	if err != nil || repo.OwnerID != profileFrom(r).ID {
+		writeErr(w, r, 404, "not_found", "repository not found")
+		return
+	}
+	def := repo.ProductionBranch
+	if def == "" {
+		def = repo.DefaultBranch
+	}
+	if def == "" {
+		def = "main"
+	}
+	var branches []string
+	if s.Github.Configured() {
+		if list, err := s.Github.ListBranches(r.Context(), repo.GithubInstallationID, repo.GithubRepoID, repo.FullName); err == nil && len(list) > 0 {
+			branches = list
+		}
+	}
+	if len(branches) == 0 {
+		branches = []string{def}
+	}
+	writeJSON(w, 200, map[string]any{"branches": branches})
+}
+
 func (s *Server) handleCreateRepository(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		RepositoryID     string `json:"repositoryId"`

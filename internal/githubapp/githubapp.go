@@ -568,3 +568,36 @@ func (c *Client) LatestCommitSHA(ctx context.Context, installationID, repoID int
 	}
 	return sha, nil
 }
+
+// ListBranches returns branch names for a repository using a repo-scoped
+// contents:read installation token.
+func (c *Client) ListBranches(ctx context.Context, installationID, repoID int64, fullName string) ([]string, error) {
+	if strings.TrimSpace(fullName) == "" {
+		return nil, errors.New("repository full name is required")
+	}
+	token, _, err := c.InstallationToken(ctx, installationID, []int64{repoID})
+	if err != nil {
+		return nil, err
+	}
+	endpoint := fmt.Sprintf("%s/repos/%s/branches?per_page=100", c.base(), fullName)
+	status, raw, err := c.do(ctx, http.MethodGet, endpoint, token, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("list branches failed with status %d", status)
+	}
+	var out []struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	branches := make([]string, 0, len(out))
+	for _, b := range out {
+		if b.Name != "" {
+			branches = append(branches, b.Name)
+		}
+	}
+	return branches, nil
+}
