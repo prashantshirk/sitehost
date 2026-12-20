@@ -45,6 +45,7 @@ run apt-get install -y nginx
 
 # Service user + directories
 run useradd --system --home /var/lib/sitehost --shell /usr/sbin/nologin sitehost || true
+run usermod -aG sitehost www-data || true
 run mkdir -p /opt/sitehost/bin /var/lib/sitehost /etc/platform \
              /srv/sitehost/sites /etc/nginx/sitehost /usr/share/sitehost/pages
 run chown -R sitehost:sitehost /var/lib/sitehost /srv/sitehost /etc/nginx/sitehost
