@@ -308,3 +308,101 @@ func TestSiteServesAfterAPIOutage(t *testing.T) {
 		t.Fatalf("after outage = %d %s", resp.StatusCode, body)
 	}
 }
+
+func TestDispatchBuilderResolvesEmptyCommitSHA(t *testing.T) {
+	wantSHA := "0123456789abcdef0123456789abcdef01234567"
+	dispatched := make(chan map[string]any, 1)
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		switch {
+		case strings.Contains(r.URL.Path, "/access_tokens"):
+			w.WriteHeader(http.StatusCreated)
+			json.NewEncoder(w).Encode(map[string]any{
+				"token": "ghs_installation", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339),
+			})
+		case r.URL.Path == "/repos/owner/site/commits/main":
+			json.NewEncoder(w).Encode(map[string]string{"sha": wantSHA})
+		case strings.Contains(r.URL.Path, "/dispatches"):
+			var body map[string]any
+			json.Unmarshal(raw, &body)
+			dispatched <- body
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer gh.Close()
+
+	appKey, _ := rsa.GenerateKey(rand.Reader, 2048)
+	keyPath := filepath.Join(t.TempDir(), "app.pem")
+	os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{
+		Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(appKey),
+	}), 0o600)
+
+	cfg := &config.Config{
+		Env: "production", APIAddr: ":0", PublisherURL: "http://127.0.0.1:1", Domain: "localhost",
+		DataDir: t.TempDir(), PublisherHMACKey: "test-hmac-key-0123456789abcdef",
+		EnvEncryptionKey: base64.StdEncoding.EncodeToString(make([]byte, 32)), WebDistDir: t.TempDir(),
+		GithubAppID: "12345", GithubPrivateKeyPath: keyPath,
+		GithubBuilderRepo: "owner/sitehost-builder", GithubBuilderWorkflow: "build-and-publish.yml",
+		GithubBuilderToken: "builder-token", OIDCAudience: "sitehost-platform-api",
+	}
+	st := store.NewMemory()
+	srv, err := New(cfg, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Github.BaseURL = gh.URL
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	now := time.Now().UTC()
+	owner := &domain.Profile{ID: domain.NewID(), Email: "o@example.com", Role: "user", EmailVerified: true, CreatedAt: now, UpdatedAt: now}
+	st.UpsertProfile(ctx, owner)
+	project := &domain.Project{
+		ID: domain.NewID(), OwnerID: owner.ID, Name: "GH Site", Slug: "gh-site-sha",
+		Framework: domain.FrameworkPlain, RootDir: ".", PackageManager: "npm",
+		NodeVersion: "22", SPAFallback: true, Status: "active", CreatedAt: now, UpdatedAt: now,
+	}
+	if err := st.CreateProject(ctx, project); err != nil {
+		t.Fatal(err)
+	}
+	st.UpsertRepository(ctx, &domain.GithubRepository{
+		ID: domain.NewID(), GithubInstallationID: 42, OwnerID: owner.ID,
+		GithubRepoID: 1001, FullName: "owner/site", DefaultBranch: "main",
+		ProductionBranch: "main", ProjectID: project.ID, CreatedAt: now,
+	})
+	dep := &domain.Deployment{
+		ID: domain.NewID(), ProjectID: project.ID, Source: "github", Status: "queued",
+		CommitSHA: "", Branch: "main", Framework: domain.FrameworkPlain,
+		QueuedAt: now, CreatedAt: now,
+	}
+	if err := st.CreateDeployment(ctx, dep); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		srv.dispatchBuilder(ctx, dep, project)
+	}()
+
+	select {
+	case body := <-dispatched:
+		cancel()
+		inputs, _ := body["inputs"].(map[string]any)
+		if inputs["commit_sha"] != wantSHA {
+			t.Fatalf("dispatched commit_sha = %v, want %s", inputs["commit_sha"], wantSHA)
+		}
+	case <-time.After(10 * time.Second):
+		cancel()
+		t.Fatal("builder was never dispatched")
+	}
+	<-done
+
+	updated, err := st.GetDeployment(context.Background(), dep.ID)
+	if err != nil || updated.CommitSHA != wantSHA {
+		t.Fatalf("stored deployment CommitSHA = %q (err=%v), want %s", updated.CommitSHA, err, wantSHA)
+	}
+}

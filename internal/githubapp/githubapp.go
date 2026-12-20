@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -509,4 +510,44 @@ func (c *Client) DetectProject(ctx context.Context, installationID, repoID int64
 	}
 	cfg.Detected = true
 	return cfg, nil
+}
+
+// LatestCommitSHA resolves the HEAD commit SHA of branch using a repo-scoped
+// contents:read installation token. Returns a 40-char lowercase hex SHA.
+func (c *Client) LatestCommitSHA(ctx context.Context, installationID, repoID int64, fullName, branch string) (string, error) {
+	if strings.TrimSpace(fullName) == "" {
+		return "", errors.New("repository full name is required")
+	}
+	if strings.TrimSpace(branch) == "" {
+		return "", errors.New("branch is required")
+	}
+	token, _, err := c.InstallationToken(ctx, installationID, []int64{repoID})
+	if err != nil {
+		return "", err
+	}
+	endpoint := fmt.Sprintf("%s/repos/%s/commits/%s", c.base(), fullName, url.PathEscape(branch))
+	status, raw, err := c.do(ctx, http.MethodGet, endpoint, token, nil)
+	if err != nil {
+		return "", err
+	}
+	if status != http.StatusOK {
+		return "", fmt.Errorf("resolve branch %q commit failed with status %d", branch, status)
+	}
+	var out struct {
+		SHA string `json:"sha"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return "", err
+	}
+	sha := strings.ToLower(strings.TrimSpace(out.SHA))
+	if len(sha) != 40 {
+		return "", fmt.Errorf("invalid commit sha length %d", len(sha))
+	}
+	for i := 0; i < len(sha); i++ {
+		ch := sha[i]
+		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')) {
+			return "", errors.New("commit sha is not valid hex")
+		}
+	}
+	return sha, nil
 }

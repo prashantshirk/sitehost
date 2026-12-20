@@ -229,12 +229,44 @@ func (s *Server) dispatchBuilder(ctx context.Context, d *domain.Deployment, p *d
 		return
 	}
 	repoFullName, installationID := "", ""
+	var linkedRepo *domain.GithubRepository
 	if repos, err := s.Store.ListRepositories(ctx, p.OwnerID); err == nil {
 		for _, repo := range repos {
 			if repo.ProjectID == p.ID {
+				linkedRepo = repo
 				repoFullName = repo.FullName
 				installationID = fmt.Sprint(repo.GithubInstallationID)
+				break
 			}
+		}
+	}
+	if d.Source == "github" {
+		if linkedRepo == nil {
+			s.failDeployment(ctx, d, p, "no GitHub repository connected to this project")
+			return
+		}
+		if d.CommitSHA == "" {
+			branch := d.Branch
+			if branch == "" {
+				branch = linkedRepo.ProductionBranch
+			}
+			if branch == "" {
+				branch = linkedRepo.DefaultBranch
+			}
+			if branch == "" {
+				branch = "main"
+			}
+			sha, err := s.Github.LatestCommitSHA(ctx, linkedRepo.GithubInstallationID, linkedRepo.GithubRepoID, linkedRepo.FullName, branch)
+			if err != nil {
+				s.failDeployment(ctx, d, p, "could not resolve latest commit SHA: "+err.Error())
+				return
+			}
+			d.CommitSHA = sha
+			if d.Branch == "" {
+				d.Branch = branch
+			}
+			s.Store.UpdateDeployment(ctx, d)
+			s.logs.Append(d.ID, "Resolved "+branch+" @ "+sha[:7])
 		}
 	}
 	inputs := map[string]string{
