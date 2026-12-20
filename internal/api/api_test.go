@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/prashantshirk/sitehost/internal/config"
+	"github.com/prashantshirk/sitehost/internal/domain"
 	"github.com/prashantshirk/sitehost/internal/publisher"
 	"github.com/prashantshirk/sitehost/internal/store"
 )
@@ -410,5 +411,75 @@ func TestUpdateMeAndListProjectsExcludesDeleted(t *testing.T) {
 	json.NewDecoder(resp.Body).Decode(&list)
 	if len(list) != 1 || list[0]["id"] != p1["id"] {
 		t.Fatalf("GET /api/projects = %v, want only p1", list)
+	}
+}
+
+func TestDeleteProjectUnlinksRepoAndServes404(t *testing.T) {
+	env := setup(t)
+	tok := env.login(t, "unlink@example.com")
+	me, err := env.srv.Store.GetProfileByEmail(context.Background(), "unlink@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	inst := &domain.GithubInstallation{ID: domain.NewID(), InstallationID: 99, OwnerID: me.ID, AccountLogin: "u", CreatedAt: now}
+	if err := env.srv.Store.UpsertInstallation(context.Background(), inst); err != nil {
+		t.Fatal(err)
+	}
+	repo := &domain.GithubRepository{
+		ID: domain.NewID(), InstallationID: inst.ID, GithubInstallationID: 99,
+		OwnerID: me.ID, GithubRepoID: 9901, FullName: "u/demo", DefaultBranch: "main", ProductionBranch: "main", CreatedAt: now,
+	}
+	if err := env.srv.Store.UpsertRepository(context.Background(), repo); err != nil {
+		t.Fatal(err)
+	}
+	st, proj := env.do(t, "POST", "/api/projects", tok, map[string]any{"name": "Demo", "slug": "unlink-demo"})
+	if st != 201 {
+		t.Fatalf("create = %d", st)
+	}
+	pid := proj["id"].(string)
+	st, _ = env.do(t, "POST", "/api/github/repositories", tok, map[string]any{"repositoryId": repo.ID, "projectId": pid, "productionBranch": "main"})
+	if st != 200 && st != 201 {
+		t.Fatalf("link = %d", st)
+	}
+
+	// Publish a ZIP so CurrentDeploymentID is non-empty (soft-delete path).
+	st, dep := env.uploadZip(t, tok, pid, zipBytes(t, map[string]string{"index.html": "<h1>live</h1>"}))
+	if st != 201 && st != 202 {
+		t.Fatalf("upload = %d", st)
+	}
+	if final := env.waitDeployment(t, tok, dep["id"].(string)); final["status"] != "success" {
+		t.Fatalf("deployment = %v", final)
+	}
+
+	st, _ = env.do(t, "DELETE", "/api/projects/"+pid, tok, nil)
+	if st != 200 {
+		t.Fatalf("delete = %d", st)
+	}
+
+	// Repository must be unlinked so it can be re-imported.
+	req, _ := http.NewRequest("GET", env.api.URL+"/api/github/repositories", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var repos []map[string]any
+	json.NewDecoder(resp.Body).Decode(&repos)
+	if len(repos) != 1 || (repos[0]["projectId"] != nil && repos[0]["projectId"] != "") {
+		t.Fatalf("repos after delete = %v, want empty projectId", repos)
+	}
+
+	// Publisher must return 404 (not 503 paused) after project deletion.
+	siteReq, _ := http.NewRequest("GET", env.pub.URL+"/", nil)
+	siteReq.Host = "unlink-demo.localhost"
+	siteResp, err := http.DefaultClient.Do(siteReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	siteResp.Body.Close()
+	if siteResp.StatusCode != 404 {
+		t.Fatalf("deleted site status = %d, want 404", siteResp.StatusCode)
 	}
 }

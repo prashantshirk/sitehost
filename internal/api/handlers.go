@@ -422,20 +422,22 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		s.Store.UnlinkProjectRepositories(r.Context(), p.ID)
 		s.Store.DeleteProjectRow(r.Context(), p.ID)
 		s.audit(r.Context(), profileFrom(r).ID, "project.delete_permanent", "project", p.ID)
 		writeJSON(w, 200, map[string]bool{"deleted": true, "permanent": true})
 		return
 	}
 	if p.CurrentDeploymentID != "" {
-		if err := s.publisherCall(r, "pause", p.Slug, "", nil); err != nil {
-			writeErr(w, r, 502, "publisher_error", "publisher could not pause the site; project unchanged")
+		if err := s.publisherCall(r, "delete", p.Slug, "", map[string]any{"slug": p.Slug, "permanent": true}); err != nil {
+			writeErr(w, r, 502, "publisher_error", "publisher could not delete the site; project unchanged")
 			return
 		}
 	}
 	now := time.Now().UTC()
 	p.Status = "deleted"
 	p.DeletedAt = &now
+	s.Store.UnlinkProjectRepositories(r.Context(), p.ID)
 	s.Store.UpdateProject(r.Context(), p)
 	s.audit(r.Context(), profileFrom(r).ID, "project.soft_delete", "project", p.ID)
 	writeJSON(w, 200, s.decorate(p))

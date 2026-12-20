@@ -508,6 +508,10 @@ func (s *Postgres) ListRepositories(ctx context.Context, ownerID string) ([]*dom
 	}
 	return out, rows.Err()
 }
+func (s *Postgres) UnlinkProjectRepositories(ctx context.Context, projectID string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE github_repositories SET project_id=NULL WHERE project_id=$1`, projectID)
+	return err
+}
 func (s *Postgres) RecordWebhookDelivery(ctx context.Context, deliveryID, event string) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `INSERT INTO webhook_deliveries (delivery_id,event) VALUES ($1,$2) ON CONFLICT DO NOTHING`, deliveryID, event)
 	if err != nil {

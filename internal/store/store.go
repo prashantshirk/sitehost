@@ -59,6 +59,7 @@ type Store interface {
 	GetRepository(ctx context.Context, id string) (*domain.GithubRepository, error)
 	GetRepositoryByGithubID(ctx context.Context, githubRepoID int64) (*domain.GithubRepository, error)
 	ListRepositories(ctx context.Context, ownerID string) ([]*domain.GithubRepository, error)
+	UnlinkProjectRepositories(ctx context.Context, projectID string) error
 
 	// RecordWebhookDelivery returns true if this delivery was already seen.
 	RecordWebhookDelivery(ctx context.Context, deliveryID, event string) (bool, error)

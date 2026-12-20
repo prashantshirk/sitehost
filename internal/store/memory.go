@@ -520,6 +520,16 @@ func (m *Memory) ListRepositories(_ context.Context, ownerID string) ([]*domain.
 	}
 	return out, nil
 }
+func (m *Memory) UnlinkProjectRepositories(_ context.Context, projectID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.repositories {
+		if r.ProjectID == projectID {
+			r.ProjectID = ""
+		}
+	}
+	return nil
+}
 func (m *Memory) RecordWebhookDelivery(_ context.Context, deliveryID, event string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

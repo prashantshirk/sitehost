@@ -62,7 +62,7 @@ describe('Login (Supabase mode)', () => {
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: '  a@b.com ' } });
     fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'hunter2!' } });
     fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
-    await waitFor(() => expect(auth.signIn).toHaveBeenCalledWith('a@b.com', 'hunter2!'));
+    await waitFor(() => expect(auth.signIn).toHaveBeenCalledWith('a@b.com', 'hunter2!', undefined));
   });
 
   it('signup shows verification notice from auth layer', async () => {
@@ -91,7 +91,7 @@ describe('Login (Supabase mode)', () => {
     expect(screen.queryByLabelText('Password')).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'a@b.com' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send reset link' }));
-    await waitFor(() => expect(auth.resetPassword).toHaveBeenCalledWith('a@b.com'));
+    await waitFor(() => expect(auth.resetPassword).toHaveBeenCalledWith('a@b.com', undefined));
     expect(await screen.findByRole('status')).toHaveTextContent(/password-reset link/);
   });
 

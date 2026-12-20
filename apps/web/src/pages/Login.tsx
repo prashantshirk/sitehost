@@ -24,6 +24,14 @@ export default function Login() {
   const [captchaToken, setCaptchaToken] = useState<string | null>(null);
   const [captchaEpoch, setCaptchaEpoch] = useState(0);
 
+  const switchMode = (next: Mode) => {
+    setMode(next);
+    setError(null);
+    setNotice(null);
+    setCaptchaToken(null);
+    setCaptchaEpoch((n) => n + 1);
+  };
+
   if (!loading && user) return <Navigate to={from} replace />;
 
   const submit = async (e: FormEvent) => {
@@ -33,15 +41,17 @@ export default function Login() {
       if (!supabaseMode) {
         await devLogin(email.trim(), name.trim());
         navigate(from, { replace: true });
-      } else if (mode === 'signin') {
-        await signIn(email.trim(), password);
-        navigate(from, { replace: true });
-      } else if (mode === 'signup') {
-        if (turnstileSiteKey && !captchaToken) throw new Error('Complete the bot-protection challenge first.');
-        setNotice(await signUp(email.trim(), password, name.trim(), captchaToken ?? undefined));
       } else {
-        await resetPassword(email.trim());
-        setNotice('If an account exists for that email, a password-reset link is on its way.');
+        if (turnstileSiteKey && !captchaToken) throw new Error('Complete the bot-protection challenge first.');
+        if (mode === 'signin') {
+          await signIn(email.trim(), password, captchaToken ?? undefined);
+          navigate(from, { replace: true });
+        } else if (mode === 'signup') {
+          setNotice(await signUp(email.trim(), password, name.trim(), captchaToken ?? undefined));
+        } else {
+          await resetPassword(email.trim(), captchaToken ?? undefined);
+          setNotice('If an account exists for that email, a password-reset link is on its way.');
+        }
       }
     } catch (err) {
       setError(errorMessage(err));
@@ -94,7 +104,7 @@ export default function Login() {
           )}
           {error && <p className="text-sm text-red-600 dark:text-red-400" role="alert">{error}</p>}
           {notice && <p className="rounded-md bg-green-500/10 px-3 py-2 text-sm text-green-700 dark:text-green-400 ring-1 ring-inset ring-green-600/20" role="status">{notice}</p>}
-          {supabaseMode && mode === 'signup' && <Turnstile key={captchaEpoch} onToken={setCaptchaToken} />}
+          {supabaseMode && <Turnstile key={`${mode}-${captchaEpoch}`} onToken={setCaptchaToken} />}
             <button type="submit" disabled={busy} className={`${btnPrimary} w-full`}>
             {busy ? 'Working…' : !supabaseMode ? 'Sign in locally' : mode === 'signin' ? 'Sign in' : mode === 'signup' ? 'Create account' : 'Send reset link'}
           </button>
@@ -110,9 +120,9 @@ export default function Login() {
               <button type="button" className={btnSecondary} onClick={() => oauthClick('github')}><GithubIcon /> Continue with GitHub</button>
             </div>
             <div className="mt-5 flex flex-wrap gap-x-4 gap-y-1 text-sm">
-              {mode !== 'signin' && <button type="button" className="font-medium underline-offset-2 hover:underline" onClick={() => setMode('signin')}>Sign in</button>}
-              {mode !== 'signup' && <button type="button" className="font-medium underline-offset-2 hover:underline" onClick={() => setMode('signup')}>Create account</button>}
-              {mode !== 'reset' && <button type="button" className="text-muted-foreground underline-offset-2 hover:underline" onClick={() => setMode('reset')}>Forgot password?</button>}
+              {mode !== 'signin' && <button type="button" className="font-medium underline-offset-2 hover:underline" onClick={() => switchMode('signin')}>Sign in</button>}
+              {mode !== 'signup' && <button type="button" className="font-medium underline-offset-2 hover:underline" onClick={() => switchMode('signup')}>Create account</button>}
+              {mode !== 'reset' && <button type="button" className="text-muted-foreground underline-offset-2 hover:underline" onClick={() => switchMode('reset')}>Forgot password?</button>}
             </div>
           </>
         )}
