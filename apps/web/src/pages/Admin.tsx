@@ -20,7 +20,8 @@ export default function Admin() {
 
   if (loading) return <Spinner label="Loading admin…" />;
   if (error || !data) return <ErrorState message={error ?? 'No data.'} onRetry={reload} />;
-  const { overview, users, projects, deployments, audit } = data;
+  const { overview, users, projects: rawProjects, deployments, audit } = data;
+  const projects = rawProjects.filter((p) => p.status !== 'deleted');
 
   const stats: [string, string][] = [
     ['Users', String(overview.users ?? users.length)],

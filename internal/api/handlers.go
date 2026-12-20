@@ -1299,11 +1299,16 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 	deployments, _ := s.Store.ListAllDeployments(r.Context(), 20)
 	queued, _ := s.Store.QueuedCount(r.Context())
 	var storage int64
+	activeProjects := 0
 	for _, p := range projects {
+		if p.Status == "deleted" {
+			continue
+		}
+		activeProjects++
 		storage += p.StorageBytes
 	}
 	writeJSON(w, 200, map[string]any{
-		"users": len(users), "projects": len(projects), "storageBytes": storage,
+		"users": len(users), "projects": activeProjects, "storageBytes": storage,
 		"queuedJobs": queued, "recentDeployments": deployments,
 	})
 }
@@ -1321,10 +1326,16 @@ func (s *Server) handleAdminProjects(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	includeDeleted := r.URL.Query().Get("include_deleted") == "true"
+	out := make([]*domain.Project, 0, len(projects))
 	for _, p := range projects {
+		if !includeDeleted && p.Status == "deleted" {
+			continue
+		}
 		s.decorate(p)
+		out = append(out, p)
 	}
-	writeJSON(w, 200, projects)
+	writeJSON(w, 200, out)
 }
 func (s *Server) handleAdminDeployments(w http.ResponseWriter, r *http.Request) {
 	list, err := s.Store.ListAllDeployments(r.Context(), 100)
