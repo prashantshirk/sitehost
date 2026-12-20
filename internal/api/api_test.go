@@ -577,3 +577,43 @@ func TestGithubLiveSyncAddsNewReposAndRemovesUninstalled(t *testing.T) {
 		t.Fatalf("installations after uninstall = %d, want 0", len(insts))
 	}
 }
+
+func TestRedeployRejectsDuplicateInFlightAndBuilderFailedRecordsLogs(t *testing.T) {
+	env := setup(t)
+	tok := env.login(t, "retry@example.com")
+	st, proj := env.do(t, "POST", "/api/projects", tok, map[string]any{"name": "R", "slug": "retry-guard"})
+	if st != 201 {
+		t.Fatalf("create = %d", st)
+	}
+	pid := proj["id"].(string)
+	now := time.Now().UTC()
+	failedDep := &domain.Deployment{
+		ID: domain.NewID(), ProjectID: pid, Source: "github", Status: "failed",
+		Branch: "main", CommitSHA: "0123456789abcdef0123456789abcdef01234567",
+		Framework: domain.FrameworkReact, QueuedAt: now, CreatedAt: now,
+	}
+	inFlight := &domain.Deployment{
+		ID: domain.NewID(), ProjectID: pid, Source: "github", Status: "building",
+		Branch: "main", Framework: domain.FrameworkReact, QueuedAt: now, CreatedAt: now,
+	}
+	if err := env.srv.Store.CreateDeployment(context.Background(), failedDep); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.srv.Store.CreateDeployment(context.Background(), inFlight); err != nil {
+		t.Fatal(err)
+	}
+
+	// Redeploy/Retry while another deployment is in flight must return 409.
+	st, _ = env.do(t, "POST", "/api/deployments/"+failedDep.ID+"/redeploy", tok, nil)
+	if st != 409 {
+		t.Fatalf("redeploy while in flight = %d, want 409", st)
+	}
+
+	// appendBuilderLogs + GET /api/deployments/{id}/logs persistence.
+	env.srv.appendBuilderLogs(inFlight.ID, "Install: npm install\n[vite:build-html] Failed to resolve /src/main.jsx\n")
+	st, logResp := env.do(t, "GET", "/api/deployments/"+inFlight.ID+"/logs", tok, nil)
+	lines, _ := logResp["lines"].([]any)
+	if st != 200 || len(lines) != 2 || !strings.Contains(lines[1].(string), "Failed to resolve /src/main.jsx") {
+		t.Fatalf("logs = %d %v", st, logResp)
+	}
+}

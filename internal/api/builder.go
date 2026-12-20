@@ -31,6 +31,32 @@ type builderRequest struct {
 	Status             string `json:"status"`
 	PrepareResult      string `json:"prepare_result"`
 	BuildResult        string `json:"build_result"`
+	LogTail            string `json:"log_tail"`
+	ErrorSummary       string `json:"error_summary"`
+}
+
+func (s *Server) appendBuilderLogs(deploymentID, logTail string) {
+	if logTail == "" {
+		return
+	}
+	if len(logTail) > 32*1024 {
+		logTail = logTail[len(logTail)-32*1024:]
+	}
+	lines := strings.Split(strings.ReplaceAll(logTail, "\r", ""), "\n")
+	if len(lines) > 300 {
+		lines = lines[len(lines)-300:]
+	}
+	for _, line := range lines {
+		clean := strings.Map(func(r rune) rune {
+			if r == '\t' || r >= 32 && r != 127 {
+				return r
+			}
+			return -1
+		}, line)
+		if strings.TrimSpace(clean) != "" {
+			s.logs.Append(deploymentID, clean)
+		}
+	}
 }
 
 func (s *Server) verifyBuilder(w http.ResponseWriter, r *http.Request) bool {
@@ -270,6 +296,7 @@ func (s *Server) handleBuilderComplete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, 409, "conflict", "publisher does not have this release live")
 		return
 	}
+	s.appendBuilderLogs(d.ID, req.LogTail)
 	s.succeedDeployment(r.Context(), d, p, storage)
 	writeJSON(w, 200, map[string]bool{"recorded": true})
 }
@@ -290,7 +317,14 @@ func (s *Server) handleBuilderFailed(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, 409, "conflict", "deployment is not in a builder state")
 		return
 	}
+	s.appendBuilderLogs(d.ID, req.LogTail)
 	reason := fmt.Sprintf("builder failed (prepare=%s build=%s status=%s)", req.PrepareResult, req.BuildResult, req.Status)
+	if msg := strings.TrimSpace(req.ErrorSummary); msg != "" {
+		if len(msg) > 500 {
+			msg = msg[:500]
+		}
+		reason = msg
+	}
 	s.failDeployment(r.Context(), d, p, reason)
 	writeJSON(w, 200, map[string]bool{"recorded": true})
 }

@@ -303,6 +303,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          {
           root_real="$(realpath "_work/source/${ROOT_DIR}")"
           source_real="$(realpath _work/source)"
           case "$root_real" in
@@ -368,6 +369,16 @@ jobs:
           (cd staged-output && zip -qr ../output.zip .)
           sha256sum output.zip | awk '{print $1}' > output.sha256
           echo "Output: $(cat output.sha256) ($(stat -c%s output.zip) bytes)"
+          } 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sitehost-build-log
+          path: ${{ runner.temp }}/build.log
+          retention-days: 1
+          if-no-files-found: ignore
 
       - name: Upload built output
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -407,6 +418,14 @@ jobs:
         with:
           path: _sitehost_builder
           persist-credentials: false
+
+      - name: Download build log
+        if: always()
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: sitehost-build-log
+          path: _build_log
+        continue-on-error: true
 
       - name: Download built output
         if: needs.build.result == 'success'
@@ -459,10 +478,15 @@ jobs:
             -F "file=@output.zip" \
             -F "spaFallback=true"
           unset publish_token
+          log_tail=""
+          if [ -f _build_log/build.log ]; then
+            log_tail="$(sed -r 's/\x1B\[[0-9;]*[mK]//g' _build_log/build.log | tail -n 200 | tail -c 30000)"
+          fi
           jq -n --arg deployment_id "$DEPLOYMENT_ID" \
                 --arg output_sha256 "$actual_sha" \
+                --arg log_tail "$log_tail" \
             '{deployment_id:$deployment_id, output_sha256:$output_sha256,
-              status:"success"}' > complete-request.json
+              status:"success", log_tail:$log_tail}' > complete-request.json
           curl -fsS -X POST "${PLATFORM_API_URL}/api/builder/complete" \
             -H "Authorization: Bearer ${oidc_token}" \
             -H "Content-Type: application/json" \
@@ -488,11 +512,23 @@ jobs:
             "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${PLATFORM_OIDC_AUDIENCE}" \
             | jq -er '.value')" || exit 0
           echo "::add-mask::${oidc_token}"
+          log_tail=""
+          err_summary=""
+          if [ -f _build_log/build.log ]; then
+            log_tail="$(sed -r 's/\x1B\[[0-9;]*[mK]//g' _build_log/build.log | tail -n 200 | tail -c 30000)"
+            err_summary="$(printf '%s\n' "$log_tail" | grep -E 'error|Error|ERROR|Failed|FAIL|Cannot find|not found|ENOENT|ERR!' | grep -v '^::warning::' | head -n 3 | tr '\n' ' ' | sed 's/  */ /g' | cut -c1-450 || true)"
+            if [ -z "$err_summary" ]; then
+              err_summary="$(printf '%s\n' "$log_tail" | grep -v '^[[:space:]]*$' | tail -n 1 | cut -c1-450 || true)"
+            fi
+          fi
           jq -n --arg deployment_id "$DEPLOYMENT_ID" \
                 --arg prepare "${{ needs.prepare.result }}" \
                 --arg build "${{ needs.build.result }}" \
+                --arg log_tail "$log_tail" \
+                --arg error_summary "$err_summary" \
             '{deployment_id:$deployment_id, status:"failed",
-              prepare_result:$prepare, build_result:$build}' \
+              prepare_result:$prepare, build_result:$build,
+              log_tail:$log_tail, error_summary:$error_summary}' \
             | curl -fsS -X POST "${PLATFORM_API_URL}/api/builder/failed" \
                 -H "Authorization: Bearer ${oidc_token}" \
                 -H "Content-Type: application/json" \

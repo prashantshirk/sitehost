@@ -47,7 +47,10 @@ export default function DeploymentDetail() {
   const logError = logState.id === id ? logState.error : null;
   const [streaming, setStreaming] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
   const logRef = useRef<HTMLPreElement>(null);
+
+  useEffect(() => { setActionBusy(false); }, [id]);
 
   const deployment = useAsync(() => endpoints.deployment(id), [id]);
   const reloadDeployment = deployment.reload;
@@ -98,12 +101,21 @@ export default function DeploymentDetail() {
   const d = deployment.data;
 
   const act = async (fn: () => Promise<Deployment>, goToNew = true) => {
+    if (actionBusy) return;
+    setActionBusy(true);
     setActionError(null);
     try {
       const next = await fn();
-      if (goToNew && next.id !== d.id) navigate(`/deployments/${next.id}`);
-      else deployment.setData(next);
-    } catch (e) { setActionError(errorMessage(e)); }
+      if (goToNew && next.id !== d.id) {
+        navigate(`/deployments/${next.id}`);
+        return;
+      }
+      deployment.setData(next);
+      setActionBusy(false);
+    } catch (e) {
+      setActionError(errorMessage(e));
+      setActionBusy(false);
+    }
   };
 
   return (
@@ -129,18 +141,20 @@ export default function DeploymentDetail() {
             <>
               {d.status === 'success' ? (
                 <>
-                  <button type="button" className={btnSecondary} onClick={() => act(() => endpoints.redeploy(id))}>Redeploy</button>
-                  <ConfirmButton label="Roll back to this" confirmLabel="Yes, roll back" className={btnSecondary}
+                  <button type="button" disabled={actionBusy} className={btnSecondary} onClick={() => act(() => endpoints.redeploy(id))}>
+                    {actionBusy ? 'Redeploying…' : 'Redeploy'}
+                  </button>
+                  <ConfirmButton label="Roll back to this" confirmLabel="Yes, roll back" className={btnSecondary} disabled={actionBusy}
                     onConfirm={() => act(() => endpoints.rollback(id))} />
                 </>
               ) : (
-                <button type="button" className={btnSecondary} onClick={() => {
+                <button type="button" disabled={actionBusy} className={btnSecondary} onClick={() => {
                   if (d.source === 'github') {
                     act(() => endpoints.redeploy(id));
                   } else {
                     navigate(`/projects/${d.projectId}`, { state: { notice: 'Upload your ZIP file to retry this deployment.' } });
                   }
-                }}>Retry</button>
+                }}>{actionBusy ? 'Retrying…' : 'Retry'}</button>
               )}
             </>
           )}

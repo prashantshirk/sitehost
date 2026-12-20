@@ -774,6 +774,14 @@ func (s *Server) handleRedeploy(w http.ResponseWriter, r *http.Request) {
 	if d == nil {
 		return
 	}
+	if deps, err := s.Store.ListDeploymentsByProject(r.Context(), p.ID); err == nil {
+		for _, dep := range deps {
+			if !dep.Terminal() {
+				writeErr(w, r, 409, "conflict", "a deployment is already in progress for this project")
+				return
+			}
+		}
+	}
 	var next *domain.Deployment
 	if d.Source == "github" {
 		next = &domain.Deployment{Source: "github", Branch: d.Branch, CommitSHA: d.CommitSHA}
