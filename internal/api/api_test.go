@@ -4,11 +4,17 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -481,5 +487,93 @@ func TestDeleteProjectUnlinksRepoAndServes404(t *testing.T) {
 	siteResp.Body.Close()
 	if siteResp.StatusCode != 404 {
 		t.Fatalf("deleted site status = %d, want 404", siteResp.StatusCode)
+	}
+}
+
+func TestGithubLiveSyncAddsNewReposAndRemovesUninstalled(t *testing.T) {
+	env := setup(t)
+	tok := env.login(t, "sync@example.com")
+	me, err := env.srv.Store.GetProfileByEmail(context.Background(), "sync@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	appKey, _ := rsa.GenerateKey(rand.Reader, 2048)
+	keyPath := filepath.Join(t.TempDir(), "app.pem")
+	os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{
+		Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(appKey),
+	}), 0o600)
+
+	uninstalled := false
+	liveRepos := []map[string]any{
+		{"id": 101, "full_name": "u/public-site", "default_branch": "main", "private": false},
+		{"id": 102, "full_name": "u/private-site", "default_branch": "main", "private": true},
+	}
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if uninstalled {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		switch r.URL.Path {
+		case "/app/installations/77/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			json.NewEncoder(w).Encode(map[string]any{
+				"token": "ghs_test", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339),
+			})
+		case "/installation/repositories":
+			json.NewEncoder(w).Encode(map[string]any{
+				"total_count":  len(liveRepos),
+				"repositories": liveRepos,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer gh.Close()
+
+	env.srv.Github.AppID = "1"
+	env.srv.Github.PrivateKeyPath = keyPath
+	env.srv.Github.BaseURL = gh.URL
+
+	inst := &domain.GithubInstallation{
+		ID: domain.NewID(), InstallationID: 77, OwnerID: me.ID, AccountLogin: "u", CreatedAt: time.Now().UTC(),
+	}
+	if err := env.srv.Store.UpsertInstallation(context.Background(), inst); err != nil {
+		t.Fatal(err)
+	}
+
+	getRepos := func() []map[string]any {
+		req, _ := http.NewRequest("GET", env.api.URL+"/api/github/repositories", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out []map[string]any
+		json.NewDecoder(resp.Body).Decode(&out)
+		return out
+	}
+
+	// Initial fetch syncs both public and private repos live.
+	if got := getRepos(); len(got) != 2 {
+		t.Fatalf("initial repos = %d, want 2 (%v)", len(got), got)
+	}
+
+	// New repo created on GitHub appears automatically on next fetch.
+	liveRepos = append(liveRepos, map[string]any{
+		"id": 103, "full_name": "u/brand-new", "default_branch": "main", "private": true,
+	})
+	if got := getRepos(); len(got) != 3 {
+		t.Fatalf("after new repo = %d, want 3 (%v)", len(got), got)
+	}
+
+	// Uninstalling the GitHub App on GitHub.com clears the installation and repos.
+	uninstalled = true
+	if got := getRepos(); len(got) != 0 {
+		t.Fatalf("after uninstall = %d, want 0 (%v)", len(got), got)
+	}
+	if insts, _ := env.srv.Store.ListInstallations(context.Background(), me.ID); len(insts) != 0 {
+		t.Fatalf("installations after uninstall = %d, want 0", len(insts))
 	}
 }

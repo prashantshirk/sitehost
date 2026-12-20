@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -978,8 +980,47 @@ func (s *Server) handleCreateInstallation(w http.ResponseWriter, r *http.Request
 	writeJSON(w, 201, inst)
 }
 
+func (s *Server) syncUserGithubRepos(ctx context.Context, ownerID string) {
+	if !s.Github.Configured() {
+		return
+	}
+	installations, err := s.Store.ListInstallations(ctx, ownerID)
+	if err != nil {
+		return
+	}
+	existing, _ := s.Store.ListRepositories(ctx, ownerID)
+	for _, inst := range installations {
+		live, err := s.Github.ListInstallationRepos(ctx, inst.InstallationID)
+		if err != nil {
+			if errors.Is(err, githubapp.ErrInstallationNotFound) {
+				s.Store.DeleteInstallation(ctx, inst.ID)
+			} else {
+				s.log().Warn("github live repo sync failed", "installation", inst.InstallationID, "err", err)
+			}
+			continue
+		}
+		liveIDs := make(map[int64]bool, len(live))
+		for _, repo := range live {
+			liveIDs[repo.ID] = true
+			s.Store.UpsertRepository(ctx, &domain.GithubRepository{
+				ID: domain.NewID(), InstallationID: inst.ID, GithubInstallationID: inst.InstallationID,
+				OwnerID: ownerID, GithubRepoID: repo.ID, FullName: repo.FullName,
+				DefaultBranch: repo.DefaultBranch, ProductionBranch: repo.DefaultBranch,
+				CreatedAt: time.Now().UTC(),
+			})
+		}
+		for _, old := range existing {
+			if old.InstallationID == inst.ID && !liveIDs[old.GithubRepoID] {
+				s.Store.DeleteRepository(ctx, old.ID)
+			}
+		}
+	}
+}
+
 func (s *Server) handleListRepositories(w http.ResponseWriter, r *http.Request) {
-	repos, err := s.Store.ListRepositories(r.Context(), profileFrom(r).ID)
+	ownerID := profileFrom(r).ID
+	s.syncUserGithubRepos(r.Context(), ownerID)
+	repos, err := s.Store.ListRepositories(r.Context(), ownerID)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -1118,6 +1159,38 @@ func (s *Server) handleGithubWebhook(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 200, map[string]bool{"duplicate": true})
 			return
 		}
+	}
+	if event == "installation" {
+		var payload struct {
+			Action       string `json:"action"`
+			Installation struct {
+				ID int64 `json:"id"`
+			} `json:"installation"`
+		}
+		if err := json.Unmarshal(body, &payload); err == nil && payload.Action == "deleted" && payload.Installation.ID != 0 {
+			if inst, err := s.Store.GetInstallationByGithubID(r.Context(), payload.Installation.ID); err == nil {
+				s.Store.DeleteInstallation(r.Context(), inst.ID)
+			}
+		}
+		writeJSON(w, 200, map[string]bool{"handled": true})
+		return
+	}
+	if event == "installation_repositories" {
+		var payload struct {
+			Action              string `json:"action"`
+			RepositoriesRemoved []struct {
+				ID int64 `json:"id"`
+			} `json:"repositories_removed"`
+		}
+		if err := json.Unmarshal(body, &payload); err == nil && payload.Action == "removed" {
+			for _, rem := range payload.RepositoriesRemoved {
+				if repo, err := s.Store.GetRepositoryByGithubID(r.Context(), rem.ID); err == nil {
+					s.Store.DeleteRepository(r.Context(), repo.ID)
+				}
+			}
+		}
+		writeJSON(w, 200, map[string]bool{"handled": true})
+		return
 	}
 	if event != "push" {
 		writeJSON(w, 200, map[string]bool{"ignored": true})

@@ -29,6 +29,8 @@ import (
 
 const APIBase = "https://api.github.com"
 
+var ErrInstallationNotFound = errors.New("github installation not found")
+
 // VerifyWebhook checks X-Hub-Signature-256 over the raw body, constant-time.
 func VerifyWebhook(secret string, body []byte, signatureHeader string) bool {
 	if secret == "" || !strings.HasPrefix(signatureHeader, "sha256=") {
@@ -148,6 +150,9 @@ func (c *Client) InstallationToken(ctx context.Context, installationID int64, re
 	if err != nil {
 		return "", time.Time{}, err
 	}
+	if status == http.StatusNotFound || status == http.StatusForbidden {
+		return "", time.Time{}, fmt.Errorf("%w (status %d)", ErrInstallationNotFound, status)
+	}
 	if status != http.StatusCreated {
 		return "", time.Time{}, fmt.Errorf("installation token request failed with status %d", status)
 	}
@@ -168,26 +173,38 @@ type Repo struct {
 	Private       bool   `json:"private"`
 }
 
-// ListInstallationRepos lists repositories the installation can access.
+// ListInstallationRepos lists all repositories the installation can access (public & private).
 func (c *Client) ListInstallationRepos(ctx context.Context, installationID int64) ([]Repo, error) {
 	token, _, err := c.InstallationToken(ctx, installationID, nil)
 	if err != nil {
 		return nil, err
 	}
-	status, raw, err := c.do(ctx, http.MethodGet, c.base()+"/installation/repositories?per_page=100", token, nil)
-	if err != nil {
-		return nil, err
+	var all []Repo
+	for page := 1; ; page++ {
+		url := fmt.Sprintf("%s/installation/repositories?per_page=100&page=%d", c.base(), page)
+		status, raw, err := c.do(ctx, http.MethodGet, url, token, nil)
+		if err != nil {
+			return nil, err
+		}
+		if status == http.StatusNotFound || status == http.StatusForbidden {
+			return nil, fmt.Errorf("%w (status %d)", ErrInstallationNotFound, status)
+		}
+		if status != http.StatusOK {
+			return nil, fmt.Errorf("list repositories failed with status %d", status)
+		}
+		var out struct {
+			TotalCount   int    `json:"total_count"`
+			Repositories []Repo `json:"repositories"`
+		}
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, err
+		}
+		all = append(all, out.Repositories...)
+		if len(out.Repositories) < 100 || (out.TotalCount > 0 && len(all) >= out.TotalCount) {
+			break
+		}
 	}
-	if status != http.StatusOK {
-		return nil, fmt.Errorf("list repositories failed with status %d", status)
-	}
-	var out struct {
-		Repositories []Repo `json:"repositories"`
-	}
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, err
-	}
-	return out.Repositories, nil
+	return all, nil
 }
 
 // DispatchRequest is the workflow_dispatch call, built separately from sending

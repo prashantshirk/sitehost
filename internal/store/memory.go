@@ -465,6 +465,17 @@ func (m *Memory) ListInstallations(_ context.Context, ownerID string) ([]*domain
 	}
 	return out, nil
 }
+func (m *Memory) DeleteInstallation(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.installations, id)
+	for repoID, r := range m.repositories {
+		if r.InstallationID == id {
+			delete(m.repositories, repoID)
+		}
+	}
+	return nil
+}
 func (m *Memory) UpsertRepository(_ context.Context, r *domain.GithubRepository) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -528,6 +539,12 @@ func (m *Memory) UnlinkProjectRepositories(_ context.Context, projectID string) 
 			r.ProjectID = ""
 		}
 	}
+	return nil
+}
+func (m *Memory) DeleteRepository(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.repositories, id)
 	return nil
 }
 func (m *Memory) RecordWebhookDelivery(_ context.Context, deliveryID, event string) (bool, error) {

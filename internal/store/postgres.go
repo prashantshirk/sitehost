@@ -462,6 +462,13 @@ func (s *Postgres) ListInstallations(ctx context.Context, ownerID string) ([]*do
 	}
 	return out, rows.Err()
 }
+func (s *Postgres) DeleteInstallation(ctx context.Context, id string) error {
+	if _, err := s.pool.Exec(ctx, `DELETE FROM github_repositories WHERE installation_id=$1`, id); err != nil {
+		return err
+	}
+	_, err := s.pool.Exec(ctx, `DELETE FROM github_installations WHERE id=$1`, id)
+	return err
+}
 
 const repoCols = `r.id,r.installation_id,i.installation_id,r.owner_id,r.github_repo_id,r.full_name,r.default_branch,r.production_branch,COALESCE(r.project_id::text,''),r.created_at`
 
@@ -510,6 +517,10 @@ func (s *Postgres) ListRepositories(ctx context.Context, ownerID string) ([]*dom
 }
 func (s *Postgres) UnlinkProjectRepositories(ctx context.Context, projectID string) error {
 	_, err := s.pool.Exec(ctx, `UPDATE github_repositories SET project_id=NULL WHERE project_id=$1`, projectID)
+	return err
+}
+func (s *Postgres) DeleteRepository(ctx context.Context, id string) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM github_repositories WHERE id=$1`, id)
 	return err
 }
 func (s *Postgres) RecordWebhookDelivery(ctx context.Context, deliveryID, event string) (bool, error) {

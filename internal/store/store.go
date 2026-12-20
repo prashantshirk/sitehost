@@ -55,10 +55,12 @@ type Store interface {
 	GetInstallation(ctx context.Context, id string) (*domain.GithubInstallation, error)
 	GetInstallationByGithubID(ctx context.Context, githubID int64) (*domain.GithubInstallation, error)
 	ListInstallations(ctx context.Context, ownerID string) ([]*domain.GithubInstallation, error)
+	DeleteInstallation(ctx context.Context, id string) error
 	UpsertRepository(ctx context.Context, r *domain.GithubRepository) error
 	GetRepository(ctx context.Context, id string) (*domain.GithubRepository, error)
 	GetRepositoryByGithubID(ctx context.Context, githubRepoID int64) (*domain.GithubRepository, error)
 	ListRepositories(ctx context.Context, ownerID string) ([]*domain.GithubRepository, error)
+	DeleteRepository(ctx context.Context, id string) error
 	UnlinkProjectRepositories(ctx context.Context, projectID string) error
 
 	// RecordWebhookDelivery returns true if this delivery was already seen.

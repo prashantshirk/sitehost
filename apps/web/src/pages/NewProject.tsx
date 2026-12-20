@@ -6,7 +6,7 @@ import type { Framework, PackageManager } from '../lib/types';
 import { btnPrimary, btnSecondary, cardCls, inputCls, labelCls, PageHeader, useAsync } from '../components/shared';
 import { MAX_ZIP_BYTES, validateZip } from '../components/ZipUpload';
 import { GithubIcon } from '../components/Logo';
-import { ChevronDown, ChevronRight, FileArchive } from 'lucide-react';
+import { ChevronDown, ChevronRight, FileArchive, RefreshCw } from 'lucide-react';
 import { Switch } from '../components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 
@@ -180,9 +180,15 @@ export default function NewProject() {
                 <>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label htmlFor="repo-search" className="text-sm font-medium">Import a Git Repository</label>
-                    {github.data.status.installUrl && (
-                      <a className={btnSecondary} href={github.data.status.installUrl}>Manage GitHub access</a>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button type="button" className={btnSecondary} disabled={github.loading} onClick={github.reload}>
+                        <RefreshCw className={`h-3.5 w-3.5 ${github.loading ? 'animate-spin' : ''}`} aria-hidden />
+                        Refresh
+                      </button>
+                      {github.data.status.installUrl && (
+                        <a className={btnSecondary} href={github.data.status.installUrl}>Manage GitHub access</a>
+                      )}
+                    </div>
                   </div>
                   <input id="repo-search" className={inputCls} value={repoQuery} onChange={(e) => setRepoQuery(e.target.value)}
                     placeholder="Filter repositories by name…" aria-label="Filter repositories" />
