@@ -22,24 +22,15 @@ TimeoutStopSec=30s
 KillSignal=SIGTERM
 
 # --- hardening ---
+# NoNewPrivileges must stay false (and directives that implicitly enable it
+# omitted) so the publisher can invoke `sudo -n /usr/sbin/nginx -s reload`.
 NoNewPrivileges=false
 PrivateTmp=true
-PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=true
-# Publisher writes ONLY: tenant releases, its data dir, and the generated
-# nginx maps. It must never be able to write nginx config itself.
-ReadWritePaths=/srv/sitehost /var/lib/sitehost /etc/nginx/sitehost
-ProtectKernelTunables=true
-ProtectKernelModules=true
-ProtectControlGroups=true
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
-RestrictNamespaces=true
-LockPersonality=true
-MemoryDenyWriteExecute=true
-SystemCallFilter=@system-service
-CapabilityBoundingSet=
-AmbientCapabilities=
+# Publisher writes ONLY: tenant releases, its data dir, generated nginx maps,
+# and nginx log (opened by `nginx -s reload`).
+ReadWritePaths=/srv/sitehost /var/lib/sitehost /etc/nginx/sitehost /var/log/nginx
 UMask=0027
 
 # Resource guardrails (extraction of up to 100 MB artifacts; tune later).
