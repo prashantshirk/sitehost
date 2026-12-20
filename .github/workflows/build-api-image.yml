@@ -24,20 +24,13 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@9780b0c442fbb1117ed29e0efdff1e18412f7567 # v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
 
       - name: Build and push API image
-        uses: docker/build-push-action@263435318d21b7e636c27ba9780beeed02c7e2e6 # v6
-        with:
-          context: .
-          file: Dockerfile.api
-          push: true
-          tags: ghcr.io/prashantshirk/sitehost-api:latest
-          build-args: |
-            VITE_SUPABASE_URL=${{ vars.VITE_SUPABASE_URL }}
-            VITE_SUPABASE_ANON_KEY=${{ vars.VITE_SUPABASE_ANON_KEY }}
-            VITE_TURNSTILE_SITE_KEY=${{ vars.VITE_TURNSTILE_SITE_KEY }}
+        run: |
+          docker build -f Dockerfile.api \
+            --build-arg VITE_SUPABASE_URL="${{ vars.VITE_SUPABASE_URL }}" \
+            --build-arg VITE_SUPABASE_ANON_KEY="${{ vars.VITE_SUPABASE_ANON_KEY }}" \
+            --build-arg VITE_TURNSTILE_SITE_KEY="${{ vars.VITE_TURNSTILE_SITE_KEY }}" \
+            -t ghcr.io/prashantshirk/sitehost-api:latest .
+          docker push ghcr.io/prashantshirk/sitehost-api:latest
