@@ -402,3 +402,111 @@ func (c *Client) ListUserInstallationRepos(ctx context.Context, userToken string
 	}
 	return repos, nil
 }
+
+// DetectedConfig is the framework/build preset auto-detected from a repository.
+type DetectedConfig struct {
+	Framework      string `json:"framework"`
+	PackageManager string `json:"packageManager"`
+	SPAFallback    bool   `json:"spaFallback"`
+	Detected       bool   `json:"detected"`
+}
+
+// DetectProject inspects the repository's rootDir (lockfiles + package.json)
+// using a short-lived repo-scoped contents:read installation token.
+func (c *Client) DetectProject(ctx context.Context, installationID, repoID int64, fullName, branch, rootDir string) (*DetectedConfig, error) {
+	token, _, err := c.InstallationToken(ctx, installationID, []int64{repoID})
+	if err != nil {
+		return nil, err
+	}
+	cfg := &DetectedConfig{Framework: "plain", PackageManager: "npm", SPAFallback: false}
+	cleanRoot := strings.Trim(strings.TrimPrefix(strings.TrimSpace(rootDir), "./"), "/")
+	if cleanRoot == "." {
+		cleanRoot = ""
+	}
+	refQ := ""
+	if branch != "" {
+		refQ = "?ref=" + branch
+	}
+	dirPath := fmt.Sprintf("%s/repos/%s/contents", c.base(), fullName)
+	if cleanRoot != "" {
+		dirPath += "/" + cleanRoot
+	}
+	status, raw, err := c.do(ctx, http.MethodGet, dirPath+refQ, token, nil)
+	if err != nil || status != http.StatusOK {
+		return cfg, nil
+	}
+	var entries []struct {
+		Name string `json:"name"`
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return cfg, nil
+	}
+	hasPkg := false
+	for _, e := range entries {
+		switch e.Name {
+		case "pnpm-lock.yaml":
+			cfg.PackageManager = "pnpm"
+		case "yarn.lock":
+			if cfg.PackageManager == "npm" {
+				cfg.PackageManager = "yarn"
+			}
+		case "package.json":
+			hasPkg = true
+		}
+	}
+	if !hasPkg {
+		cfg.Detected = true
+		return cfg, nil
+	}
+	pkgURL := dirPath + "/package.json" + refQ
+	status, raw, err = c.do(ctx, http.MethodGet, pkgURL, token, nil)
+	if err != nil || status != http.StatusOK {
+		return cfg, nil
+	}
+	var fileResp struct {
+		Content  string `json:"content"`
+		Encoding string `json:"encoding"`
+	}
+	if err := json.Unmarshal(raw, &fileResp); err != nil {
+		return cfg, nil
+	}
+	decoded, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(fileResp.Content, "\n", ""))
+	if err != nil {
+		return cfg, nil
+	}
+	var pkg struct {
+		Dependencies    map[string]string `json:"dependencies"`
+		DevDependencies map[string]string `json:"devDependencies"`
+	}
+	if err := json.Unmarshal(decoded, &pkg); err != nil {
+		return cfg, nil
+	}
+	has := func(name string) bool {
+		_, ok1 := pkg.Dependencies[name]
+		_, ok2 := pkg.DevDependencies[name]
+		return ok1 || ok2
+	}
+	switch {
+	case has("@angular/core"):
+		cfg.Framework = "angular"
+		cfg.SPAFallback = true
+	case has("astro"):
+		cfg.Framework = "astro"
+		cfg.SPAFallback = false
+	case has("svelte") || has("@sveltejs/vite-plugin-svelte"):
+		cfg.Framework = "svelte-vite"
+		cfg.SPAFallback = true
+	case has("vue") || has("@vitejs/plugin-vue"):
+		cfg.Framework = "vue-vite"
+		cfg.SPAFallback = true
+	case has("react") || has("@vitejs/plugin-react"):
+		cfg.Framework = "react-vite"
+		cfg.SPAFallback = true
+	default:
+		cfg.Framework = "plain"
+		cfg.SPAFallback = false
+	}
+	cfg.Detected = true
+	return cfg, nil
+}

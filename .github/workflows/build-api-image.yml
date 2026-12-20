@@ -32,5 +32,6 @@ jobs:
             --build-arg VITE_SUPABASE_URL="${{ vars.VITE_SUPABASE_URL }}" \
             --build-arg VITE_SUPABASE_ANON_KEY="${{ vars.VITE_SUPABASE_ANON_KEY }}" \
             --build-arg VITE_TURNSTILE_SITE_KEY="${{ vars.VITE_TURNSTILE_SITE_KEY }}" \
+            --build-arg VITE_PLATFORM_DOMAIN="${{ vars.VITE_PLATFORM_DOMAIN }}" \
             -t ghcr.io/prashantshirk/sitehost-api:latest .
           docker push ghcr.io/prashantshirk/sitehost-api:latest

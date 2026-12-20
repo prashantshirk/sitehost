@@ -75,7 +75,14 @@ export default function ProjectDetail() {
                 }} />
             </>
           )}
-          {p.status !== 'deleted' && (
+          {p.status !== 'deleted' && !p.currentDeploymentId && (
+            <ConfirmButton label="Delete & release subdomain" confirmLabel="Yes, delete & release" className={btnDanger} disabled={busy}
+              onConfirm={async () => {
+                try { await endpoints.deleteProjectPermanently(id); navigate('/projects'); }
+                catch (e) { setActionError(errorMessage(e)); }
+              }} />
+          )}
+          {p.status !== 'deleted' && !!p.currentDeploymentId && (
             <ConfirmButton label="Delete" confirmLabel="Yes, delete project" disabled={busy}
               onConfirm={async () => { await act(() => endpoints.deleteProject(id)); navigate('/projects'); }} />
           )}

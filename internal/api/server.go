@@ -327,6 +327,7 @@ func (s *Server) Handler() http.Handler {
 			r.Post("/github/installations", s.handleCreateInstallation)
 			r.Post("/github/installations/oauth", s.handleClaimInstallationsOAuth)
 			r.Get("/github/repositories", s.handleListRepositories)
+			r.Get("/github/repositories/{id}/detect", s.handleDetectRepository)
 			r.Post("/github/repositories", s.handleCreateRepository)
 
 			r.Group(func(r chi.Router) {

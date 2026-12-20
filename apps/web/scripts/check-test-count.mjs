@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const MIN_FILES = 12;
-const MIN_TESTS = 73;
+const MIN_TESTS = 74;
 const srcDir = fileURLToPath(new URL('../src', import.meta.url));
 
 function walk(dir) {

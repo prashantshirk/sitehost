@@ -91,7 +91,7 @@ func (m *Memory) CreateProject(_ context.Context, p *domain.Project) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, existing := range m.projects {
-		if existing.Slug == p.Slug {
+		if existing.Slug == p.Slug && existing.Status != "deleted" {
 			return domain.ErrConflict
 		}
 	}
@@ -144,6 +144,13 @@ func (m *Memory) UpdateProject(_ context.Context, p *domain.Project) error {
 	defer m.mu.Unlock()
 	if _, ok := m.projects[p.ID]; !ok {
 		return domain.ErrNotFound
+	}
+	if p.Status != "deleted" {
+		for _, existing := range m.projects {
+			if existing.ID != p.ID && existing.Status != "deleted" && existing.Slug == p.Slug {
+				return domain.ErrConflict
+			}
+		}
 	}
 	p.UpdatedAt = time.Now().UTC()
 	m.projects[p.ID] = cloneProject(p)

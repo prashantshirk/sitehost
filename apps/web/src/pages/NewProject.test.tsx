@@ -11,6 +11,8 @@ const endpoints = vi.hoisted(() => ({
   linkGithubRepository: vi.fn(),
   createDeployment: vi.fn(),
   registerGithubInstallation: vi.fn(),
+  claimGithubInstallationsOAuth: vi.fn(),
+  detectGithubRepository: vi.fn(),
 }));
 const uploadZip = vi.hoisted(() => vi.fn());
 
@@ -52,6 +54,9 @@ beforeEach(() => {
   endpoints.createProject.mockResolvedValue(created);
   endpoints.linkGithubRepository.mockResolvedValue({});
   endpoints.createDeployment.mockResolvedValue({ id: 'dep-new' });
+  endpoints.detectGithubRepository.mockResolvedValue({
+    framework: 'plain', packageManager: 'npm', spaFallback: false, detected: false,
+  });
 });
 
 describe('NewProject ZIP tab', () => {
@@ -102,8 +107,8 @@ describe('NewProject GitHub tab', () => {
     endpoints.githubRepositories.mockResolvedValue([]);
     renderPage();
     fireEvent.click(screen.getByRole('tab', { name: /Import Git Repository/ }));
-    expect(await screen.findByText(/No repositories are available yet/)).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Install the GitHub App' })).toHaveAttribute(
+    expect(await screen.findByText(/Connect your GitHub account/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Connect GitHub/ })).toHaveAttribute(
       'href', 'https://github.com/apps/sitehost/installations/new',
     );
     expect(screen.getByRole('button', { name: 'Import repository' })).toBeDisabled();
@@ -138,5 +143,19 @@ describe('NewProject GitHub tab', () => {
     }));
     expect(endpoints.createDeployment).toHaveBeenCalledWith('proj-new', 'repo-1');
     expect(await screen.findByText('Deployment page')).toBeInTheDocument();
+  });
+
+  it('auto-detects framework and package manager when selecting a repository', async () => {
+    endpoints.githubStatus.mockResolvedValue({ configured: true, installUrl: 'https://github.com/apps/sitehost' });
+    endpoints.githubRepositories.mockResolvedValue([repo]);
+    endpoints.detectGithubRepository.mockResolvedValue({
+      framework: 'react-vite', packageManager: 'pnpm', spaFallback: true, detected: true,
+    });
+    renderPage();
+    fireEvent.click(screen.getByRole('tab', { name: /Import Git Repository/ }));
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Select' }));
+    expect(await screen.findByText('Auto-detected: react-vite · pnpm')).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'React (Vite)' })).toHaveAttribute('aria-checked', 'true');
   });
 });

@@ -179,6 +179,9 @@ func (s *Postgres) UpdateProject(ctx context.Context, p *domain.Project) error {
 	}
 	tag, err := s.pool.Exec(ctx, `UPDATE projects SET name=$2,framework=$3,root_dir=$4,package_manager=$5,node_version=$6,spa_fallback=$7,status=$8,storage_bytes=$9,current_deployment_id=$10,deleted_at=$11,quota_storage_bytes_override=$12,updated_at=now() WHERE id=$1`,
 		p.ID, p.Name, string(p.Framework), p.RootDir, p.PackageManager, p.NodeVersion, p.SPAFallback, p.Status, p.StorageBytes, current, p.DeletedAt, p.QuotaStorageOverride)
+	if err != nil && isUniqueViolation(err) {
+		return domain.ErrConflict
+	}
 	if err == nil && tag.RowsAffected() == 0 {
 		return domain.ErrNotFound
 	}

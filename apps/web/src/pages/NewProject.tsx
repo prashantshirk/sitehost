@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { endpoints, errorMessage, uploadZip } from '../lib/api';
 import { FRAMEWORKS, formatBytes, slugError, slugify } from '../lib/format';
 import type { Framework, PackageManager } from '../lib/types';
-import { btnPrimary, cardCls, inputCls, labelCls, PageHeader, useAsync } from '../components/shared';
+import { btnPrimary, btnSecondary, cardCls, inputCls, labelCls, PageHeader, useAsync } from '../components/shared';
 import { MAX_ZIP_BYTES, validateZip } from '../components/ZipUpload';
 import { GithubIcon } from '../components/Logo';
 import { FileArchive } from 'lucide-react';
@@ -14,10 +14,17 @@ export default function NewProject() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [error, setError] = useState<string | null>(null);
-  // GitHub App setup callback: ?installation_id=…&state=… (signed, user-bound)
+  // GitHub App setup callback: OAuth ?code=... (org/personal) or ?installation_id=...&state=...
   useEffect(() => {
+    const code = searchParams.get('code');
     const installationId = searchParams.get('installation_id');
     const state = searchParams.get('state');
+    if (code) {
+      endpoints.claimGithubInstallationsOAuth(code)
+        .then(() => window.location.replace('/projects/new'))
+        .catch((err) => setError(errorMessage(err)));
+      return;
+    }
     if (installationId && state) {
       endpoints.registerGithubInstallation(Number(installationId), state)
         .then(() => window.location.replace('/projects/new'))
@@ -35,7 +42,9 @@ export default function NewProject() {
   const [spaFallback, setSpaFallback] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [repoId, setRepoId] = useState('');
+  const [repoQuery, setRepoQuery] = useState('');
   const [branch, setBranch] = useState('');
+  const [detectNote, setDetectNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -49,6 +58,26 @@ export default function NewProject() {
   const effectiveSlug = slugTouched ? slug : slugify(name);
   const sErr = name || slugTouched ? slugError(effectiveSlug) : null;
   const selectedRepo = github.data?.repos.find((r) => r.id === repoId);
+
+  const selectRepo = (r: { id: string; fullName: string; defaultBranch: string; productionBranch?: string }) => {
+    setRepoId(r.id);
+    const targetBranch = r.productionBranch || r.defaultBranch;
+    setBranch(targetBranch);
+    if (!name) setName(r.fullName.split('/').pop() ?? '');
+    setDetectNote('Detecting framework…');
+    endpoints.detectGithubRepository?.(r.id, { branch: targetBranch, rootDir: rootDir.trim() || '.' })
+      .then((cfg) => {
+        if (cfg?.detected) {
+          setFramework(cfg.framework);
+          setPackageManager(cfg.packageManager);
+          setSpaFallback(cfg.spaFallback);
+          setDetectNote(`Auto-detected: ${cfg.framework} · ${cfg.packageManager}`);
+        } else {
+          setDetectNote(null);
+        }
+      })
+      .catch(() => setDetectNote(null));
+  };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -201,25 +230,55 @@ export default function NewProject() {
               : !github.data?.status.configured ? (
                 <p className="rounded-md bg-muted/60 px-3 py-2 text-sm text-muted-foreground ring-1 ring-inset ring-border">
                   GitHub is not configured on this SiteHost instance.
-                  {github.data?.status.installUrl && <> <a className="font-medium underline" href={github.data.status.installUrl}>Install the GitHub App</a> to import repositories.</>}
+                  {github.data?.status.installUrl && <> <a className="font-medium underline" href={github.data.status.installUrl}>Connect GitHub</a> to import repositories.</>}
                 </p>
               ) : github.data.repos.length === 0 ? (
-                <p className="text-sm text-muted-foreground">
-                  No repositories are available yet.{' '}
-                  {github.data.status.installUrl
-                    ? <a className="font-medium underline" href={github.data.status.installUrl}>Install the GitHub App</a>
-                    : 'Install the GitHub App'}{' '}
-                  on a repository, then come back.
-                </p>
+                <div className="rounded-md border border-dashed border-border p-5 text-center">
+                  <p className="text-sm font-medium">Connect your GitHub account</p>
+                  <p className="mt-1 text-sm text-muted-foreground">Authorize SiteHost to access the repositories you want to deploy.</p>
+                  {github.data.status.installUrl && (
+                    <a className={`${btnPrimary} mt-4 inline-flex`} href={github.data.status.installUrl}>
+                      <GithubIcon className="h-4 w-4" /> Connect GitHub &amp; select repos
+                    </a>
+                  )}
+                </div>
               ) : (
                 <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label htmlFor="repo-search" className="text-sm font-medium">Import a Git Repository</label>
+                    {github.data.status.installUrl && (
+                      <a className={btnSecondary} href={github.data.status.installUrl}>Manage GitHub access</a>
+                    )}
+                  </div>
+                  <input id="repo-search" className={inputCls} value={repoQuery} onChange={(e) => setRepoQuery(e.target.value)}
+                    placeholder="Filter repositories by name…" aria-label="Filter repositories" />
+                  <ul className="max-h-52 divide-y divide-border overflow-auto rounded-md border border-border">
+                    {github.data.repos
+                      .filter((r) => r.fullName.toLowerCase().includes(repoQuery.toLowerCase()))
+                      .map((r) => (
+                        <li key={r.id} className="flex items-center justify-between gap-3 px-3 py-2.5 text-sm">
+                          <div className="min-w-0">
+                            <p className="truncate font-mono font-medium">{r.fullName}</p>
+                            <p className="text-xs text-muted-foreground">branch: {r.productionBranch || r.defaultBranch}</p>
+                          </div>
+                          {r.projectId ? (
+                            <span className="text-xs text-muted-foreground">Already linked</span>
+                          ) : (
+                            <button type="button" className={repoId === r.id ? btnPrimary : btnSecondary}
+                              onClick={() => selectRepo(r)}>
+                              {repoId === r.id ? 'Selected' : 'Select'}
+                            </button>
+                          )}
+                        </li>
+                      ))}
+                  </ul>
                   <div>
                     <label htmlFor="repo" className={labelCls}>Repository</label>
                     <select id="repo" className={inputCls} value={repoId} required
                       onChange={(e) => {
-                        setRepoId(e.target.value);
                         const r = github.data?.repos.find((x) => x.id === e.target.value);
-                        if (r) { setBranch(r.productionBranch || r.defaultBranch); if (!name) setName(r.fullName.split('/').pop() ?? ''); }
+                        if (r) selectRepo(r);
+                        else { setRepoId(''); setDetectNote(null); }
                       }}>
                       <option value="">Choose a repository…</option>
                       {github.data.repos.map((r) => (
@@ -229,6 +288,7 @@ export default function NewProject() {
                       ))}
                     </select>
                   </div>
+                  {detectNote && <p className="text-xs text-green-700 dark:text-green-400" role="status">{detectNote}</p>}
                   <div>
                     <label htmlFor="branch" className={labelCls}>Production branch</label>
                     <input id="branch" className={`${inputCls} font-mono`} value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="main" />

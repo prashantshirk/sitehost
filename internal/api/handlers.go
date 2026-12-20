@@ -350,23 +350,27 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	}
 	permanent := r.URL.Query().Get("permanent") == "true"
 	if permanent {
-		// Manual permanent deletion: only from soft-deleted state.
-		if p.Status != "deleted" {
+		// Allow 1-click permanent deletion for soft-deleted or never-published projects.
+		if p.Status != "deleted" && p.CurrentDeploymentID != "" {
 			writeErr(w, r, 422, "validation", "soft-delete the project first, then permanently delete")
 			return
 		}
-		if err := s.publisherCall(r, "delete", p.Slug, "", map[string]any{"slug": p.Slug, "permanent": true}); err != nil {
-			writeErr(w, r, 502, "publisher_error", "publisher could not delete the site; nothing was deleted")
-			return
+		if p.CurrentDeploymentID != "" {
+			if err := s.publisherCall(r, "delete", p.Slug, "", map[string]any{"slug": p.Slug, "permanent": true}); err != nil {
+				writeErr(w, r, 502, "publisher_error", "publisher could not delete the site; nothing was deleted")
+				return
+			}
 		}
 		s.Store.DeleteProjectRow(r.Context(), p.ID)
 		s.audit(r.Context(), profileFrom(r).ID, "project.delete_permanent", "project", p.ID)
 		writeJSON(w, 200, map[string]bool{"deleted": true, "permanent": true})
 		return
 	}
-	if err := s.publisherCall(r, "pause", p.Slug, "", nil); err != nil {
-		writeErr(w, r, 502, "publisher_error", "publisher could not pause the site; project unchanged")
-		return
+	if p.CurrentDeploymentID != "" {
+		if err := s.publisherCall(r, "pause", p.Slug, "", nil); err != nil {
+			writeErr(w, r, 502, "publisher_error", "publisher could not pause the site; project unchanged")
+			return
+		}
 	}
 	now := time.Now().UTC()
 	p.Status = "deleted"
@@ -393,7 +397,14 @@ func (s *Server) handleRestoreProject(w http.ResponseWriter, r *http.Request) {
 	}
 	p.Status = "paused" // restore paused; owner resumes explicitly
 	p.DeletedAt = nil
-	s.Store.UpdateProject(r.Context(), p)
+	if err := s.Store.UpdateProject(r.Context(), p); err != nil {
+		if err == domain.ErrConflict {
+			writeErr(w, r, 409, "slug_taken", "that slug is now in use by another project")
+			return
+		}
+		s.fail(w, r, err)
+		return
+	}
 	writeJSON(w, 200, s.decorate(p))
 }
 
@@ -911,6 +922,35 @@ func (s *Server) handleListRepositories(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, 200, repos)
+}
+
+func (s *Server) handleDetectRepository(w http.ResponseWriter, r *http.Request) {
+	repo, err := s.Store.GetRepository(r.Context(), chi.URLParam(r, "id"))
+	if err != nil || repo.OwnerID != profileFrom(r).ID {
+		writeErr(w, r, 404, "not_found", "repository not found")
+		return
+	}
+	if !s.Github.Configured() {
+		writeJSON(w, 200, &githubapp.DetectedConfig{Framework: "plain", PackageManager: "npm", SPAFallback: false, Detected: false})
+		return
+	}
+	branch := strings.TrimSpace(r.URL.Query().Get("branch"))
+	if branch == "" {
+		branch = repo.ProductionBranch
+		if branch == "" {
+			branch = repo.DefaultBranch
+		}
+	}
+	rootDir := strings.TrimSpace(r.URL.Query().Get("rootDir"))
+	if rootDir == "" {
+		rootDir = "."
+	}
+	cfg, err := s.Github.DetectProject(r.Context(), repo.GithubInstallationID, repo.GithubRepoID, repo.FullName, branch, rootDir)
+	if err != nil {
+		writeJSON(w, 200, &githubapp.DetectedConfig{Framework: "plain", PackageManager: "npm", SPAFallback: false, Detected: false})
+		return
+	}
+	writeJSON(w, 200, cfg)
 }
 
 func (s *Server) handleCreateRepository(w http.ResponseWriter, r *http.Request) {

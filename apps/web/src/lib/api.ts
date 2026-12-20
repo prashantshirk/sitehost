@@ -77,6 +77,16 @@ export const endpoints = {
   githubStatus: () => api<GithubStatus>('/api/github/status'),
   githubRepositories: () => api<GithubRepository[]>('/api/github/repositories'),
   registerGithubInstallation: (installationId: number, state: string) => post('/api/github/installations', { installationId, state }),
+  claimGithubInstallationsOAuth: (code: string) => post('/api/github/installations/oauth', { code }),
+  detectGithubRepository: (id: string, params?: { branch?: string; rootDir?: string }) => {
+    const q = new URLSearchParams();
+    if (params?.branch) q.set('branch', params.branch);
+    if (params?.rootDir) q.set('rootDir', params.rootDir);
+    const qs = q.toString();
+    return api<{ framework: CreateProjectInput['framework']; packageManager: CreateProjectInput['packageManager']; spaFallback: boolean; detected: boolean }>(
+      `/api/github/repositories/${id}/detect${qs ? `?${qs}` : ''}`,
+    );
+  },
   linkGithubRepository: (body: Record<string, unknown>) => post<GithubRepository>('/api/github/repositories', body),
   adminOverview: () => api<AdminOverview>('/api/admin/overview'),
   adminUsers: () => api<User[]>('/api/admin/users'),

@@ -346,3 +346,22 @@ func TestAdminSuspendFailClosedWhenPublisherDown(t *testing.T) {
 		t.Fatalf("project status = %v, want active", got["status"])
 	}
 }
+
+func TestDeleteNeverPublishedProjectReleasesSlug(t *testing.T) {
+	env := setup(t)
+	tok := env.login(t, "slug@example.com")
+	st, proj := env.do(t, "POST", "/api/projects", tok, map[string]any{"name": "My App", "slug": "reuse-me"})
+	if st != 201 {
+		t.Fatalf("create = %d", st)
+	}
+	pid := proj["id"].(string)
+	// Never-published project can be permanently deleted in 1 step and frees slug.
+	st, _ = env.do(t, "DELETE", "/api/projects/"+pid+"?permanent=true", tok, nil)
+	if st != 200 {
+		t.Fatalf("permanent delete = %d, want 200", st)
+	}
+	st, _ = env.do(t, "POST", "/api/projects", tok, map[string]any{"name": "My App 2", "slug": "reuse-me"})
+	if st != 201 {
+		t.Fatalf("recreate with released slug = %d, want 201", st)
+	}
+}
