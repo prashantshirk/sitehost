@@ -425,6 +425,7 @@ func (c *Client) ListUserInstallationRepos(ctx context.Context, userToken string
 type DetectedConfig struct {
 	Framework      string `json:"framework"`
 	PackageManager string `json:"packageManager"`
+	RootDir        string `json:"rootDir"`
 	SPAFallback    bool   `json:"spaFallback"`
 	Detected       bool   `json:"detected"`
 }
@@ -436,10 +437,13 @@ func (c *Client) DetectProject(ctx context.Context, installationID, repoID int64
 	if err != nil {
 		return nil, err
 	}
-	cfg := &DetectedConfig{Framework: "plain", PackageManager: "npm", SPAFallback: false}
 	cleanRoot := strings.Trim(strings.TrimPrefix(strings.TrimSpace(rootDir), "./"), "/")
 	if cleanRoot == "." {
 		cleanRoot = ""
+	}
+	cfg := &DetectedConfig{Framework: "plain", PackageManager: "npm", RootDir: cleanRoot, SPAFallback: false}
+	if cfg.RootDir == "" {
+		cfg.RootDir = "."
 	}
 	refQ := ""
 	if branch != "" {
@@ -449,28 +453,72 @@ func (c *Client) DetectProject(ctx context.Context, installationID, repoID int64
 	if cleanRoot != "" {
 		dirPath += "/" + cleanRoot
 	}
-	status, raw, err := c.do(ctx, http.MethodGet, dirPath+refQ, token, nil)
-	if err != nil || status != http.StatusOK {
-		return cfg, nil
-	}
-	var entries []struct {
+	type contentEntry struct {
 		Name string `json:"name"`
 		Type string `json:"type"`
 	}
-	if err := json.Unmarshal(raw, &entries); err != nil {
+	listDir := func(path string) ([]contentEntry, bool) {
+		status, raw, err := c.do(ctx, http.MethodGet, path+refQ, token, nil)
+		if err != nil || status != http.StatusOK {
+			return nil, false
+		}
+		var out []contentEntry
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, false
+		}
+		return out, true
+	}
+	entries, ok := listDir(dirPath)
+	if !ok {
 		return cfg, nil
 	}
-	hasPkg := false
-	for _, e := range entries {
-		switch e.Name {
-		case "pnpm-lock.yaml":
-			cfg.PackageManager = "pnpm"
-		case "yarn.lock":
-			if cfg.PackageManager == "npm" {
-				cfg.PackageManager = "yarn"
+	scanEntries := func(list []contentEntry) (hasPkg, hasHTML bool, pm string) {
+		pm = "npm"
+		for _, e := range list {
+			switch e.Name {
+			case "pnpm-lock.yaml":
+				pm = "pnpm"
+			case "yarn.lock":
+				if pm == "npm" {
+					pm = "yarn"
+				}
+			case "package.json":
+				hasPkg = true
+			case "index.html":
+				hasHTML = true
 			}
-		case "package.json":
-			hasPkg = true
+		}
+		return hasPkg, hasHTML, pm
+	}
+	hasPkg, hasHTML, pm := scanEntries(entries)
+	cfg.PackageManager = pm
+
+	// If repo root has neither package.json nor index.html, check immediate subdirectories (monorepo / nested folder).
+	if !hasPkg && !hasHTML && cleanRoot == "" {
+		var htmlSub string
+		for _, e := range entries {
+			if e.Type != "dir" || strings.HasPrefix(e.Name, ".") {
+				continue
+			}
+			subPath := fmt.Sprintf("%s/repos/%s/contents/%s", c.base(), fullName, e.Name)
+			subEntries, subOK := listDir(subPath)
+			if !subOK {
+				continue
+			}
+			subPkg, subHTML, subPM := scanEntries(subEntries)
+			if subPkg {
+				dirPath = subPath
+				cfg.RootDir = e.Name
+				cfg.PackageManager = subPM
+				hasPkg = true
+				break
+			}
+			if subHTML && htmlSub == "" {
+				htmlSub = e.Name
+			}
+		}
+		if !hasPkg && htmlSub != "" {
+			cfg.RootDir = htmlSub
 		}
 	}
 	if !hasPkg {
@@ -478,7 +526,7 @@ func (c *Client) DetectProject(ctx context.Context, installationID, repoID int64
 		return cfg, nil
 	}
 	pkgURL := dirPath + "/package.json" + refQ
-	status, raw, err = c.do(ctx, http.MethodGet, pkgURL, token, nil)
+	status, raw, err := c.do(ctx, http.MethodGet, pkgURL, token, nil)
 	if err != nil || status != http.StatusOK {
 		return cfg, nil
 	}

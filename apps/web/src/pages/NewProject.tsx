@@ -48,6 +48,7 @@ export default function NewProject() {
   const [branches, setBranches] = useState<string[]>([]);
   const [branchesLoading, setBranchesLoading] = useState(false);
   const [detectNote, setDetectNote] = useState<string | null>(null);
+  const [envVars, setEnvVars] = useState<Array<{ key: string; value: string }>>([]);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -68,6 +69,30 @@ export default function NewProject() {
     else if (selectedRepo && detectNote) setShowBuildSettings(false);
   };
 
+  const runDetect = (id: string, targetBranch: string, dir = '.') => {
+    setDetectNote('Detecting framework…');
+    endpoints.detectGithubRepository?.(id, { branch: targetBranch, rootDir: dir })
+      .then((cfg) => {
+        if (cfg?.detected) {
+          setFramework(cfg.framework);
+          setPackageManager(cfg.packageManager);
+          if (cfg.rootDir) setRootDir(cfg.rootDir);
+          setSpaFallback(cfg.spaFallback);
+          setShowBuildSettings(false);
+          const dirNote = cfg.rootDir && cfg.rootDir !== '.' ? ` · root: ${cfg.rootDir}` : '';
+          if (cfg.framework === 'plain') {
+            setDetectNote(`Detected: Static HTML / CSS / JS — no build step required${dirNote}`);
+          } else {
+            const label = FRAMEWORKS.find((f) => f.value === cfg.framework)?.label ?? cfg.framework;
+            setDetectNote(`Auto-detected: ${label} · ${cfg.packageManager}${dirNote}`);
+          }
+        } else {
+          setDetectNote(null);
+        }
+      })
+      .catch(() => setDetectNote(null));
+  };
+
   const selectRepo = (r: { id: string; fullName: string; defaultBranch: string; productionBranch?: string }) => {
     setRepoId(r.id);
     const targetBranch = r.productionBranch || r.defaultBranch;
@@ -82,25 +107,7 @@ export default function NewProject() {
       .catch(() => setBranches([targetBranch]))
       .finally(() => setBranchesLoading(false));
     if (!name) setName(r.fullName.split('/').pop() ?? '');
-    setDetectNote('Detecting framework…');
-    endpoints.detectGithubRepository?.(r.id, { branch: targetBranch, rootDir: rootDir.trim() || '.' })
-      .then((cfg) => {
-        if (cfg?.detected) {
-          setFramework(cfg.framework);
-          setPackageManager(cfg.packageManager);
-          setSpaFallback(cfg.spaFallback);
-          setShowBuildSettings(false);
-          if (cfg.framework === 'plain') {
-            setDetectNote('Detected: Static HTML / CSS / JS — no build step required');
-          } else {
-            const label = FRAMEWORKS.find((f) => f.value === cfg.framework)?.label ?? cfg.framework;
-            setDetectNote(`Auto-detected: ${label} · ${cfg.packageManager}`);
-          }
-        } else {
-          setDetectNote(null);
-        }
-      })
-      .catch(() => setDetectNote(null));
+    runDetect(r.id, targetBranch, '.');
   };
 
   const submit = async (e: FormEvent) => {
@@ -115,6 +122,10 @@ export default function NewProject() {
         name: name.trim(), slug: effectiveSlug, framework,
         rootDir: rootDir.trim() || '.', packageManager, nodeVersion, spaFallback,
       });
+      for (const v of envVars) {
+        const k = v.key.trim();
+        if (k) await endpoints.putEnvVar(project.id, k, v.value);
+      }
       if (tab === 'github' && selectedRepo) {
         try {
           await endpoints.linkGithubRepository({
@@ -254,7 +265,11 @@ export default function NewProject() {
                       <label htmlFor="branch" className="text-sm font-medium text-foreground">Production branch</label>
                       {branchesLoading && <span className="text-xs text-muted-foreground">Loading branches…</span>}
                     </div>
-                    <select id="branch" className={`${inputCls} font-mono`} value={branch} onChange={(e) => setBranch(e.target.value)}>
+                    <select id="branch" className={`${inputCls} font-mono`} value={branch} onChange={(e) => {
+                      const nextBranch = e.target.value;
+                      setBranch(nextBranch);
+                      if (repoId) runDetect(repoId, nextBranch, '.');
+                    }}>
                       {(branches.length ? branches : [branch || 'main']).map((b) => (
                         <option key={b} value={b}>{b}</option>
                       ))}
@@ -351,6 +366,32 @@ export default function NewProject() {
             </div>
           </>
         )}
+
+        <div className="space-y-3 border-t border-border pt-5">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <span className="text-sm font-medium">Environment variables</span>
+              <p className="text-xs text-muted-foreground">Optional build-time variables (e.g. VITE_API_URL).</p>
+            </div>
+            <button type="button" className={btnSecondary} onClick={() => setEnvVars((prev) => [...prev, { key: '', value: '' }])}>
+              + Add variable
+            </button>
+          </div>
+          {envVars.map((v, idx) => (
+            <div key={idx} className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
+              <input className={`${inputCls} font-mono`} placeholder="VITE_API_URL" value={v.key}
+                aria-label={`Variable ${idx + 1} key`}
+                onChange={(e) => setEnvVars((prev) => prev.map((x, i) => (i === idx ? { ...x, key: e.target.value } : x)))} />
+              <input className={inputCls} type="password" placeholder="Value" value={v.value} autoComplete="off"
+                aria-label={`Variable ${idx + 1} value`}
+                onChange={(e) => setEnvVars((prev) => prev.map((x, i) => (i === idx ? { ...x, value: e.target.value } : x)))} />
+              <button type="button" className={btnSecondary}
+                onClick={() => setEnvVars((prev) => prev.filter((_, i) => i !== idx))}>
+                Remove
+              </button>
+            </div>
+          ))}
+        </div>
 
         {error && <p className="text-sm text-red-600 dark:text-red-400" role="alert">{error}</p>}
         <button type="submit" disabled={busy || !!sErr || (tab === 'github' && !selectedRepo)} className={btnPrimary}>

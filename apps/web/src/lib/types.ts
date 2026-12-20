@@ -10,7 +10,7 @@ export interface Project {
   id: string; ownerId: string; name: string; slug: string; framework: Framework | string;
   rootDir: string; packageManager: PackageManager | string; nodeVersion: string; spaFallback: boolean;
   status: ProjectStatus; storageBytes: number; currentDeploymentId?: string; productionUrl: string;
-  githubRepoFullName?: string; productionBranch?: string; createdAt: string; updatedAt: string;
+  githubRepoId?: string; githubRepoFullName?: string; productionBranch?: string; createdAt: string; updatedAt: string;
 }
 export interface Deployment {
   id: string; projectId: string; source: DeploymentSource; status: DeploymentStatus;

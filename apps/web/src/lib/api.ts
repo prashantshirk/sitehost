@@ -85,7 +85,7 @@ export const endpoints = {
     if (params?.branch) q.set('branch', params.branch);
     if (params?.rootDir) q.set('rootDir', params.rootDir);
     const qs = q.toString();
-    return api<{ framework: CreateProjectInput['framework']; packageManager: CreateProjectInput['packageManager']; spaFallback: boolean; detected: boolean }>(
+    return api<{ framework: CreateProjectInput['framework']; packageManager: CreateProjectInput['packageManager']; rootDir?: string; spaFallback: boolean; detected: boolean }>(
       `/api/github/repositories/${id}/detect${qs ? `?${qs}` : ''}`,
     );
   },

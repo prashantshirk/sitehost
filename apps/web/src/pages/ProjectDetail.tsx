@@ -35,13 +35,28 @@ export default function ProjectDetail() {
     finally { setBusy(false); }
   };
 
+  const triggerEnvRedeploy = async (msgPrefix: string) => {
+    env.reload();
+    if (p.githubRepoId && p.status === 'active') {
+      try {
+        await endpoints.createDeployment(id, p.githubRepoId);
+        deployments.reload();
+        toast(`${msgPrefix} — redeploying your site`);
+        return;
+      } catch {
+        // Fall through (e.g. a deployment is already in progress).
+      }
+    }
+    toast(p.githubRepoId ? `${msgPrefix} — redeploy from Deployments to apply` : `${msgPrefix} — upload your ZIP again to apply`);
+  };
+
   const addEnv = async (e: FormEvent) => {
     e.preventDefault();
     setActionError(null);
     try {
       await endpoints.putEnvVar(id, envKey.trim(), envValue);
-      setEnvKey(''); setEnvValue(''); toast('Environment variable saved');
-      env.reload();
+      setEnvKey(''); setEnvValue('');
+      await triggerEnvRedeploy('Environment variable saved');
     } catch (err) { setActionError(errorMessage(err)); }
   };
 
@@ -202,7 +217,7 @@ export default function ProjectDetail() {
                   <span className="ml-auto">
                     <ConfirmButton label="Remove" confirmLabel="Yes, remove" className={btnDanger}
                       onConfirm={async () => {
-                        try { await endpoints.deleteEnvVar(id, v.key); env.reload(); }
+                        try { await endpoints.deleteEnvVar(id, v.key); await triggerEnvRedeploy('Environment variable removed'); }
                         catch (e) { setActionError(errorMessage(e)); }
                       }} />
                   </span>

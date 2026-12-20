@@ -50,14 +50,30 @@ export default function Projects() {
             action={!data?.length ? <Link to="/projects/new" className={btnPrimary}>New project</Link> : undefined} />
         ) : (
           <ul className="grid gap-4 md:grid-cols-2">
-            {filtered.map((p) => (
+            {filtered.map((p) => {
+              const lastDep = result?.last.get(p.id);
+              const hasLivePreview = p.status === 'active' && !!p.productionUrl && (!!p.currentDeploymentId || lastDep?.status === 'success');
+              return (
               <li key={p.id} className="overflow-hidden rounded-md border bg-card transition-colors hover:border-foreground/40">
-                <Link to={`/projects/${p.id}`} aria-hidden tabIndex={-1}
-                  className="flex h-32 items-center justify-center border-b bg-muted/50">
-                  <span className="flex h-11 w-11 items-center justify-center rounded-md border bg-background">
-                    <Globe className="h-5 w-5 text-muted-foreground" />
-                  </span>
-                </Link>
+                <div className="relative h-40 overflow-hidden border-b bg-muted/50">
+                  {hasLivePreview ? (
+                    <iframe
+                      src={p.productionUrl}
+                      title={`Preview of ${p.name}`}
+                      loading="lazy"
+                      sandbox="allow-scripts allow-same-origin"
+                      tabIndex={-1}
+                      className="pointer-events-none h-[480px] w-[1280px] origin-top-left scale-[0.36] border-0 bg-background"
+                    />
+                  ) : (
+                    <div className="flex h-full items-center justify-center">
+                      <span className="flex h-11 w-11 items-center justify-center rounded-md border bg-background">
+                        <Globe className="h-5 w-5 text-muted-foreground" />
+                      </span>
+                    </div>
+                  )}
+                  <Link to={`/projects/${p.id}`} aria-label={`Open ${p.name}`} className="absolute inset-0" />
+                </div>
                 <div className="p-5">
                 <div className="flex items-start justify-between gap-3">
                   <Link to={`/projects/${p.id}`} className="min-w-0">
@@ -85,7 +101,8 @@ export default function Projects() {
                 )}
                 </div>
               </li>
-            ))}
+              );
+            })}
           </ul>
         )}
     </>
