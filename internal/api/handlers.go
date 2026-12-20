@@ -1141,8 +1141,11 @@ func (s *Server) handleAdminSuspend(suspend bool) http.HandlerFunc {
 			return
 		}
 		if suspend {
+			if err := s.publisherCall(r, "pause", p.Slug, "", nil); err != nil {
+				writeErr(w, r, 502, "publisher_error", "publisher unreachable; project not suspended")
+				return
+			}
 			p.Status = "suspended"
-			s.publisherCall(r, "pause", p.Slug, "", nil)
 		} else {
 			p.Status = "paused"
 		}
@@ -1196,6 +1199,9 @@ func (s *Server) handleAdminCancelDeployment(w http.ResponseWriter, r *http.Requ
 	if d.Status == "publishing" {
 		writeErr(w, r, 409, "conflict", "deployment is publishing and cannot be cancelled safely")
 		return
+	}
+	if d.Status == "queued" {
+		s.Store.CancelQueuedJob(r.Context(), d.ID)
 	}
 	s.setStatus(r.Context(), d, "cancelled")
 	if d.Status != "cancelled" {

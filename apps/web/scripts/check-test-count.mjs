@@ -4,10 +4,11 @@
 // lower them to make a deletion pass.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const MIN_FILES = 11;
-const MIN_TESTS = 71;
-const srcDir = new URL('../src', import.meta.url).pathname;
+const MIN_FILES = 12;
+const MIN_TESTS = 73;
+const srcDir = fileURLToPath(new URL('../src', import.meta.url));
 
 function walk(dir) {
   return readdirSync(dir).flatMap((name) => {

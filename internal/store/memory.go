@@ -453,7 +453,7 @@ func (m *Memory) UpsertRepository(_ context.Context, r *domain.GithubRepository)
 			if r.ProjectID == "" {
 				r.ProjectID = existing.ProjectID
 			}
-			if existing.ProductionBranch != "" {
+			if r.ProductionBranch == "" {
 				r.ProductionBranch = existing.ProductionBranch
 			}
 		}

@@ -14,7 +14,9 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -210,6 +212,11 @@ func (s *Service) activate(slug, deploymentID string) error {
 	os.Remove(tmpLink)
 	target := filepath.Join("releases", deploymentID)
 	if err := os.Symlink(target, tmpLink); err != nil {
+		if runtime.GOOS == "windows" {
+			// Unprivileged Windows environments lack SeCreateSymbolicLinkPrivilege;
+			// fall back to an atomic release pointer file for local dev/test only.
+			return atomicWrite(filepath.Join(dir, ".current-release"), deploymentID)
+		}
 		return err
 	}
 	return os.Rename(tmpLink, filepath.Join(dir, "current"))
@@ -217,10 +224,15 @@ func (s *Service) activate(slug, deploymentID string) error {
 
 func (s *Service) currentRelease(slug string) string {
 	target, err := os.Readlink(filepath.Join(s.siteDir(slug), "current"))
-	if err != nil {
-		return ""
+	if err == nil {
+		return filepath.Base(target)
 	}
-	return filepath.Base(target)
+	if runtime.GOOS == "windows" {
+		if raw, err := os.ReadFile(filepath.Join(s.siteDir(slug), ".current-release")); err == nil {
+			return strings.TrimSpace(string(raw))
+		}
+	}
+	return ""
 }
 
 // pruneReleases keeps the newest ReleasesRetained releases, never the active one.
@@ -631,12 +643,17 @@ func (s *Service) handleServe(w http.ResponseWriter, r *http.Request) {
 	currentDir := filepath.Join(s.siteDir(slug), "current")
 	// Resolve symlink once; serve only inside the release directory.
 	realDir, err := filepath.EvalSymlinks(currentDir)
+	if err != nil && runtime.GOOS == "windows" {
+		if rel := s.currentRelease(slug); rel != "" {
+			realDir, err = filepath.Abs(filepath.Join(s.siteDir(slug), "releases", rel))
+		}
+	}
 	if err != nil {
 		w.WriteHeader(404)
 		io.WriteString(w, notFoundPage)
 		return
 	}
-	reqPath := filepath.Clean("/" + r.URL.Path)
+	reqPath := path.Clean("/" + r.URL.Path)
 	// Never serve dotfiles (.env, .git, ...) except .well-known.
 	for _, part := range strings.Split(reqPath, "/") {
 		if strings.HasPrefix(part, ".") && part != ".well-known" && part != "." {
@@ -645,7 +662,7 @@ func (s *Service) handleServe(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	target := filepath.Join(realDir, reqPath)
+	target := filepath.Join(realDir, filepath.FromSlash(reqPath))
 	if target != realDir && !strings.HasPrefix(target, realDir+string(os.PathSeparator)) {
 		w.WriteHeader(404)
 		io.WriteString(w, notFoundPage)

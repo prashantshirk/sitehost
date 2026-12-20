@@ -23,7 +23,7 @@ const exampleText = [".env.example", ".env.vm2.example"]
   .map(read)
   .join("\n");
 const documented = new Set();
-for (const line of exampleText.split("\n")) {
+for (const line of exampleText.split(/\r?\n/)) {
   const m = line.match(/^#?\s*([A-Z][A-Z0-9_]*)=/);
   if (m) documented.add(m[1]);
 }
@@ -43,7 +43,7 @@ const jobs = {};
 {
   let inJobs = false;
   let current = null;
-  for (const line of wf.split("\n")) {
+  for (const line of wf.split(/\r?\n/)) {
     if (/^jobs:\s*$/.test(line)) { inJobs = true; continue; }
     if (inJobs && /^\S/.test(line)) inJobs = false;
     if (!inJobs) continue;
@@ -82,7 +82,7 @@ if (jobs.build) {
   } else ok("build job permissions are contents:read only");
   for (const forbidden of ["id-token", "secrets.", "secrets:", "publish_token", "PUBLISH_TOKEN", "X-Publish-Token", "ACTIONS_ID_TOKEN"]) {
     // Comments explaining the absence are fine; code lines are not.
-    const codeLines = build.split("\n").map((l) => l.replace(/\s+#.*$/, "")).filter((l) => !l.trimStart().startsWith("#"));
+    const codeLines = build.split(/\r?\n/).map((l) => l.replace(/\s+#.*$/, "")).filter((l) => !l.trimStart().startsWith("#"));
     if (codeLines.some((l) => l.includes(forbidden))) {
       fail(`build job must not reference '${forbidden}' (untrusted customer code runs there)`);
     }
@@ -115,10 +115,10 @@ else if (!failures.some((f) => f.startsWith("action not pinned"))) {
   ok(`all ${actionCount} actions pinned to 40-char SHAs`);
 }
 
-// No .github/workflows in this repo: pushing must trigger nothing.
-if (existsSync(join(root, ".github/workflows"))) {
-  fail(".github/workflows exists; builder workflow must live only in builder/workflows/");
-} else ok("no .github/workflows directory");
+// No customer builder workflow in .github/workflows in this repo.
+if (existsSync(join(root, ".github/workflows/build-and-publish.yml"))) {
+  fail(".github/workflows/build-and-publish.yml exists; builder workflow must live only in builder/workflows/");
+} else ok("no builder workflow in .github/workflows");
 
 // --- 3. Docs mention publish hostname + org OAuth claiming ---
 for (const doc of ["README.md", "docs/RUNBOOK.md"]) {

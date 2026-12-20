@@ -14,7 +14,7 @@
 // Exit codes: 0 ok, 2 usage/unknown preset, 1 output dir not found.
 
 import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const PRESETS = {
@@ -94,7 +94,7 @@ export function resolveOutputDir(root, outputRule) {
     }
     const real = realpathSync(dir);
     const rootReal = realpathSync(root);
-    if (real !== rootReal && !real.startsWith(rootReal + "/")) {
+    if (real !== rootReal && !real.startsWith(rootReal + sep)) {
       throw new Error(`output directory escapes project root: ${outputRule}`);
     }
     return real;

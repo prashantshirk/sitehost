@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -363,7 +364,7 @@ func (s *Server) serveWeb(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	distAbs, _ := filepath.Abs(dist)
-	target := filepath.Join(distAbs, filepath.Clean("/"+r.URL.Path))
+	target := filepath.Join(distAbs, filepath.FromSlash(path.Clean("/"+r.URL.Path)))
 	if info, err := os.Stat(target); err == nil && !info.IsDir() && (target == distAbs || strings.HasPrefix(target, distAbs+string(os.PathSeparator))) {
 		http.ServeFile(w, r, target)
 		return

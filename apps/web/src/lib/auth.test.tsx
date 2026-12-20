@@ -24,6 +24,9 @@ const h = vi.hoisted(() => {
         data: { session: { access_token: 'sb-token' } }, error: null,
       })),
       signInWithOAuth: vi.fn(async () => ({ data: {}, error: null })),
+      resetPasswordForEmail: vi.fn(async () => ({ data: {}, error: null })),
+      linkIdentity: vi.fn(async () => ({ data: {}, error: null })),
+      resend: vi.fn(async () => ({ data: {}, error: null })),
       signOut: vi.fn(async () => ({ error: null })),
     },
   };
@@ -71,6 +74,9 @@ function Probe() {
       <button onClick={run('signin', () => auth.signIn('a@example.com', 'pw-123456'))}>signin</button>
       <button onClick={run('google', () => auth.oauth('google'))}>google</button>
       <button onClick={run('github', () => auth.oauth('github'))}>github</button>
+      <button onClick={run('reset', () => auth.resetPassword('a@example.com'))}>reset</button>
+      <button onClick={run('link', () => auth.linkIdentity('github'))}>link</button>
+      <button onClick={run('resend', () => auth.resendVerification('a@example.com'))}>resend</button>
       <button onClick={run('signout', () => auth.signOut())}>signout</button>
       <button onClick={run('dev', () => auth.devLogin('a@example.com', 'A'))}>dev</button>
     </div>
@@ -176,5 +182,25 @@ describe('auth provider (Supabase adapter)', () => {
     await waitFor(() => expect(screen.getByText('user:a@example.com')).toBeInTheDocument());
     expect(localStorage.getItem(TOKEN_KEY)).toBe('dev-token');
     expect(h.endpoints.devLogin).toHaveBeenCalledWith('a@example.com', 'A');
+  });
+
+  it('AUTH-06/07/11 resetPassword, linkIdentity, and resendVerification call Supabase Auth with expected redirects', async () => {
+    renderAuth();
+    await waitFor(() => expect(screen.getByText('loading:false')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'reset' }));
+    await waitFor(() => expect(document.title).toBe('reset:ok'));
+    expect(h.supa.auth.resetPasswordForEmail).toHaveBeenCalledWith('a@example.com', {
+      redirectTo: `${window.location.origin}/reset-password`,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'link' }));
+    await waitFor(() => expect(document.title).toBe('link:ok'));
+    expect(h.supa.auth.linkIdentity).toHaveBeenCalledWith({
+      provider: 'github', options: { redirectTo: `${window.location.origin}/account` },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'resend' }));
+    await waitFor(() => expect(document.title).toBe('resend:ok'));
+    expect(h.supa.auth.resend).toHaveBeenCalledWith({ type: 'signup', email: 'a@example.com' });
   });
 });

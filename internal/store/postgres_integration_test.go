@@ -153,6 +153,41 @@ func TestPostgresMigrationsAndStore(t *testing.T) {
 	if !seen {
 		t.Fatal("duplicate delivery not detected")
 	}
+	// UpsertRepository updates production_branch and project_id when provided.
+	inst := &domain.GithubInstallation{
+		ID: domain.NewID(), OwnerID: userID, InstallationID: 777, AccountLogin: "pg-user", CreatedAt: time.Now().UTC(),
+	}
+	if err := st.UpsertInstallation(ctx, inst); err != nil {
+		t.Fatal(err)
+	}
+	repo := &domain.GithubRepository{
+		ID: domain.NewID(), InstallationID: inst.ID, GithubInstallationID: 777,
+		OwnerID: userID, GithubRepoID: 888, FullName: "pg-user/site",
+		DefaultBranch: "main", ProductionBranch: "main", ProjectID: project.ID, CreatedAt: time.Now().UTC(),
+	}
+	if err := st.UpsertRepository(ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	project2 := &domain.Project{
+		ID: domain.NewID(), OwnerID: userID, Name: "PG Site 2", Slug: "pg-site-2",
+		Framework: domain.FrameworkPlain, RootDir: ".", PackageManager: "npm",
+		NodeVersion: "22", SPAFallback: true, Status: "active",
+		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	}
+	if err := st.CreateProject(ctx, project2); err != nil {
+		t.Fatal(err)
+	}
+	repoUpdated := *repo
+	repoUpdated.ID = domain.NewID()
+	repoUpdated.ProjectID = project2.ID
+	repoUpdated.ProductionBranch = "release"
+	if err := st.UpsertRepository(ctx, &repoUpdated); err != nil {
+		t.Fatal(err)
+	}
+	gotRepo, err := st.GetRepository(ctx, repo.ID)
+	if err != nil || gotRepo.ProjectID != project2.ID || gotRepo.ProductionBranch != "release" {
+		t.Fatalf("repo upsert got=%+v err=%v", gotRepo, err)
+	}
 
 	// Migration down (reverse order) on the disposable DB, then up again
 	// to leave a clean schema. Proves goose Down sections are valid SQL.

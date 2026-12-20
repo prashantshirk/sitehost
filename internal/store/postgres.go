@@ -466,7 +466,8 @@ func (s *Postgres) UpsertRepository(ctx context.Context, r *domain.GithubReposit
 	return s.pool.QueryRow(ctx, `INSERT INTO github_repositories (id,installation_id,owner_id,github_repo_id,full_name,default_branch,production_branch,project_id)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
 		ON CONFLICT (github_repo_id) DO UPDATE SET full_name=EXCLUDED.full_name, default_branch=EXCLUDED.default_branch,
-		  production_branch=github_repositories.production_branch, project_id=COALESCE(github_repositories.project_id, EXCLUDED.project_id)
+		  production_branch=COALESCE(NULLIF(EXCLUDED.production_branch,''), github_repositories.production_branch),
+		  project_id=COALESCE(EXCLUDED.project_id, github_repositories.project_id)
 		  WHERE github_repositories.owner_id=EXCLUDED.owner_id
 		RETURNING id`, r.ID, r.InstallationID, r.OwnerID, r.GithubRepoID, r.FullName, r.DefaultBranch, r.ProductionBranch, project).Scan(&r.ID)
 }

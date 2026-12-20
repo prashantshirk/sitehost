@@ -39,3 +39,32 @@ func TestMemoryFIFOConcurrencyOne(t *testing.T) {
 		t.Fatalf("second claim=%v err=%v", second, err)
 	}
 }
+
+func TestUpsertRepositoryUpdatesBranchAndProject(t *testing.T) {
+	ctx := context.Background()
+	m := NewMemory()
+	repo := &domain.GithubRepository{
+		ID: domain.NewID(), InstallationID: "i1", GithubInstallationID: 10,
+		OwnerID: "u1", GithubRepoID: 999, FullName: "u1/site",
+		DefaultBranch: "main", ProductionBranch: "main", ProjectID: "p1",
+		CreatedAt: time.Now().UTC(),
+	}
+	if err := m.UpsertRepository(ctx, repo); err != nil {
+		t.Fatal(err)
+	}
+	// Linking to a new project and changing production branch must persist.
+	updated := *repo
+	updated.ID = domain.NewID()
+	updated.ProjectID = "p2"
+	updated.ProductionBranch = "release"
+	if err := m.UpsertRepository(ctx, &updated); err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.GetRepository(ctx, repo.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ProjectID != "p2" || got.ProductionBranch != "release" {
+		t.Fatalf("expected p2/release, got %q/%q", got.ProjectID, got.ProductionBranch)
+	}
+}

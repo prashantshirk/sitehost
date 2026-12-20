@@ -325,3 +325,24 @@ func TestEnvVarsMasked(t *testing.T) {
 		t.Fatalf("env value leaked: %s", raw)
 	}
 }
+
+func TestAdminSuspendFailClosedWhenPublisherDown(t *testing.T) {
+	env := setup(t)
+	userTok := env.login(t, "tenant@example.com")
+	adminTok := env.login(t, "admin@localhost")
+	st, proj := env.do(t, "POST", "/api/projects", userTok, map[string]any{"name": "S", "slug": "suspend-test"})
+	if st != 201 {
+		t.Fatalf("create = %d", st)
+	}
+	pid := proj["id"].(string)
+	// Stop publisher to simulate VM1 unreachability.
+	env.pub.Close()
+	st, _ = env.do(t, "POST", "/api/admin/projects/"+pid+"/suspend", adminTok, nil)
+	if st != 502 {
+		t.Fatalf("suspend with publisher down = %d, want 502 fail-closed", st)
+	}
+	_, got := env.do(t, "GET", "/api/projects/"+pid, userTok, nil)
+	if got["status"] != "active" {
+		t.Fatalf("project status = %v, want active", got["status"])
+	}
+}

@@ -141,9 +141,6 @@ func (s *Server) handleBuilderPrepare(w http.ResponseWriter, r *http.Request) {
 		}
 		resp["download_url"] = fmt.Sprintf("%s/api/builder/source/%s?token=%s", base, d.ID, token)
 	case "github":
-		repo, err := s.Store.GetRepositoryByGithubID(r.Context(), 0)
-		_ = repo
-		_ = err
 		// Find the connected repo for this project and mint a token scoped to it.
 		repos, _ := s.Store.ListRepositories(r.Context(), p.OwnerID)
 		var target *domain.GithubRepository
