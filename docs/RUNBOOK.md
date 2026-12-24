@@ -59,6 +59,26 @@ Do in this order; each step verified before the next. Templates live in
    config/secrets (offline copy of encryption/HMAC keys); disk, uptime,
    and Actions-spend alerts. Restore drill before public launch.
 
+## Upgrade: preview deployments
+
+In this order, verifying each step before the next:
+
+1. Database: apply migration `00010_profile_avatar.sql` if it is not
+   applied, then `00011_preview_deployments.sql`.
+2. VM1 nginx: install the updated `deploy/nginx/platform.conf` (keep your
+   domain edits), run `nginx -t`, then reload. If `nginx -t` reports a
+   duplicate `map_hash_bucket_size`, `nginx.conf` already sets it: keep one
+   definition of at least 256.
+3. VM1: replace the publisher binary and restart it.
+4. VM2: deploy the new API image.
+
+The old publisher rejects preview slugs, so do not deploy the API first.
+
+Rolling back the API: the old image ignores `deployments.environment` and
+would publish a queued preview to production. First turn off previews on
+every project, cancel queued and building previews, and delete the
+`<slug>--<hash>` site directories on VM1.
+
 ## Incidents
 
 ### VM2 down — sites stay up

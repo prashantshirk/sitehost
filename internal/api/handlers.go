@@ -136,9 +136,16 @@ func (s *Server) handleDeleteMe(w http.ResponseWriter, r *http.Request) {
 	projects, _ := s.Store.ListProjectsByOwner(r.Context(), p.ID)
 	for _, proj := range projects {
 		if proj.Status == "active" {
+			err := s.publisherCall(r.Context(), "pause", proj.Slug, "", false)
+			if err == nil {
+				err = s.previewCall(r.Context(), proj, "pause")
+			}
+			if err != nil {
+				writeErr(w, r, 502, "publisher_error", "publisher unreachable; account not deleted")
+				return
+			}
 			proj.Status = "paused"
 			s.Store.UpdateProject(r.Context(), proj)
-			s.publisherCall(r, "pause", proj.Slug, "", nil)
 		}
 	}
 	s.Store.UpsertProfile(r.Context(), p)
@@ -155,29 +162,35 @@ func (s *Server) usageFor(r *http.Request, ownerID string) domain.Usage {
 			u.StorageBytes += p.StorageBytes
 		}
 	}
-	for _, p := range projects {
-		if deps, err := s.Store.ListDeploymentsByProject(r.Context(), p.ID); err == nil {
-			u.DeploymentsTotal += len(deps)
-		}
-	}
 	u.QueuedJobs, _ = s.Store.QueuedCount(r.Context())
 	// Exact retained-release storage from the publisher (all retained
 	// releases, not just latest output) when reachable.
 	sites, sitesOK, bw, bwOK := s.publisherStats(r)
-	if sitesOK {
-		var total int64
-		for _, p := range projects {
-			if p.Status != "deleted" {
-				total += sites[p.Slug]
+	var previews, previewBandwidth int64
+	var total int64
+	for _, p := range projects {
+		deps, _ := s.Store.ListDeploymentsByProject(r.Context(), p.ID)
+		u.DeploymentsTotal += len(deps)
+		counted := map[string]bool{}
+		for _, d := range deps {
+			if slug := d.SiteSlug(p); d.IsPreview() && !counted[slug] {
+				counted[slug] = true
+				previewBandwidth += bw[slug]
 			}
 		}
-		// Conservative: never let publisher view undercut DB accounting.
-		if total > u.StorageBytes {
-			u.StorageBytes = total
+		if p.Status != "deleted" {
+			previews += previewBytes(p, deps, sites, sitesOK)
+			total += sites[p.Slug]
 		}
 	}
+	// Conservative: never let publisher view undercut DB accounting.
+	if sitesOK && total > u.StorageBytes {
+		u.StorageBytes = total
+	}
+	u.StorageBytes += previews
 	if bwOK {
 		u.BandwidthMeasured = true
+		u.BandwidthBytes = previewBandwidth
 		for _, p := range projects {
 			u.BandwidthBytes += bw[p.Slug]
 		}
@@ -279,6 +292,8 @@ type projectRequest struct {
 	PackageManager string `json:"packageManager"`
 	NodeVersion    string `json:"nodeVersion"`
 	SPAFallback    *bool  `json:"spaFallback"`
+
+	PreviewDeployments *bool `json:"previewDeployments"`
 }
 
 func validateProjectRequest(req *projectRequest) error {
@@ -345,6 +360,7 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		Framework: domain.Framework(req.Framework), RootDir: req.RootDir,
 		PackageManager: req.PackageManager, NodeVersion: req.NodeVersion,
 		SPAFallback: spa, Status: "active", CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+		PreviewDeployments: req.PreviewDeployments != nil && *req.PreviewDeployments,
 	}
 	if err := s.Store.CreateProject(r.Context(), p); err != nil {
 		if err == domain.ErrConflict {
@@ -399,6 +415,9 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 	if req.SPAFallback != nil {
 		p.SPAFallback = *req.SPAFallback
 	}
+	if req.PreviewDeployments != nil {
+		p.PreviewDeployments = *req.PreviewDeployments
+	}
 	if err := s.Store.UpdateProject(r.Context(), p); err != nil {
 		s.fail(w, r, err)
 		return
@@ -411,6 +430,10 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	if p == nil {
 		return
 	}
+	if p.Status == "suspended" {
+		writeErr(w, r, 422, "validation", "a suspended project cannot be deleted")
+		return
+	}
 	permanent := r.URL.Query().Get("permanent") == "true"
 	if permanent {
 		// Allow 1-click permanent deletion for soft-deleted or never-published projects.
@@ -418,11 +441,12 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, r, 422, "validation", "soft-delete the project first, then permanently delete")
 			return
 		}
-		if p.CurrentDeploymentID != "" {
-			if err := s.publisherCall(r, "delete", p.Slug, "", map[string]any{"slug": p.Slug, "permanent": true}); err != nil {
-				writeErr(w, r, 502, "publisher_error", "publisher could not delete the site; nothing was deleted")
-				return
-			}
+		if !s.cancelActiveDeployments(w, r, p) {
+			return
+		}
+		if err := s.previewCall(r.Context(), p, "delete"); err != nil {
+			writeErr(w, r, 502, "publisher_error", "publisher could not delete preview sites; nothing was deleted")
+			return
 		}
 		s.Store.UnlinkProjectRepositories(r.Context(), p.ID)
 		s.Store.DeleteProjectRow(r.Context(), p.ID)
@@ -430,13 +454,26 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]bool{"deleted": true, "permanent": true})
 		return
 	}
+	if !s.cancelActiveDeployments(w, r, p) {
+		return
+	}
+	if err := s.previewCall(r.Context(), p, "delete"); err != nil {
+		writeErr(w, r, 502, "publisher_error", "publisher could not delete preview sites; project unchanged")
+		return
+	}
 	if p.CurrentDeploymentID != "" {
-		if err := s.publisherCall(r, "delete", p.Slug, "", map[string]any{"slug": p.Slug, "permanent": true}); err != nil {
+		if err := s.publisherCall(r.Context(), "delete", p.Slug, "", true); err != nil {
 			writeErr(w, r, 502, "publisher_error", "publisher could not delete the site; project unchanged")
 			return
 		}
 	}
+	if err := s.clearReleases(r.Context(), p, func(*domain.Deployment) bool { return true }); err != nil {
+		s.fail(w, r, err)
+		return
+	}
 	now := time.Now().UTC()
+	p.CurrentDeploymentID = ""
+	p.StorageBytes = 0
 	p.Status = "deleted"
 	p.DeletedAt = &now
 	s.Store.UnlinkProjectRepositories(r.Context(), p.ID)
@@ -489,7 +526,20 @@ func (s *Server) handlePauseResume(pause bool) http.HandlerFunc {
 			action = "pause"
 			newStatus = "paused"
 		}
-		if err := s.publisherCall(r, action, p.Slug, "", nil); err != nil {
+		var err error
+		if pause {
+			if err = s.publisherCall(r.Context(), action, p.Slug, "", false); err == nil {
+				err = s.previewCall(r.Context(), p, action)
+			}
+		} else {
+			if err = s.previewCall(r.Context(), p, action); err == nil {
+				err = s.publisherCall(r.Context(), action, p.Slug, "", false)
+			}
+			if err != nil {
+				s.previewCall(r.Context(), p, "pause")
+			}
+		}
+		if err != nil {
 			writeErr(w, r, 502, "publisher_error", "publisher unreachable; project state unchanged")
 			return
 		}
@@ -500,18 +550,15 @@ func (s *Server) handlePauseResume(pause bool) http.HandlerFunc {
 }
 
 // publisherCall sends a signed control request to the publisher service.
-func (s *Server) publisherCall(r *http.Request, action, slug, deploymentID string, body map[string]any) error {
+func (s *Server) publisherCall(ctx context.Context, action, slug, deploymentID string, permanent bool) error {
 	token, err := pubtoken.Mint(s.Cfg.PublisherHMACKey, pubtoken.Claims{
 		Action: action, Slug: slug, DeploymentID: deploymentID,
 	}, 5*time.Minute)
 	if err != nil {
 		return err
 	}
-	if body == nil {
-		body = map[string]any{"slug": slug, "deploymentId": deploymentID}
-	}
-	raw, _ := json.Marshal(body)
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost,
+	raw, _ := json.Marshal(map[string]any{"slug": slug, "deploymentId": deploymentID, "permanent": permanent})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		strings.TrimRight(s.Cfg.PublisherURL, "/")+"/"+action, strings.NewReader(string(raw)))
 	if err != nil {
 		return err
@@ -540,6 +587,7 @@ func (s *Server) handleListDeployments(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	s.decorateDeployments(p, list, list)
 	writeJSON(w, 200, list)
 }
 
@@ -554,22 +602,12 @@ func (s *Server) enqueueDeployment(w http.ResponseWriter, r *http.Request, p *do
 		writeErr(w, r, 422, "validation", "project is "+p.Status)
 		return false
 	}
-	// Queue abuse caps: global concurrency is 1, so bound queued work.
-	queuedProject, queuedAccount := 0, 0
-	if projects, err := s.Store.ListProjectsByOwner(r.Context(), p.OwnerID); err == nil {
-		for _, proj := range projects {
-			if deps, err := s.Store.ListDeploymentsByProject(r.Context(), proj.ID); err == nil {
-				for _, dep := range deps {
-					if dep.Status == "queued" || dep.Status == "building" || dep.Status == "publishing" {
-						queuedAccount++
-						if proj.ID == p.ID {
-							queuedProject++
-						}
-					}
-				}
-			}
-		}
+	if reason := publishBlocked(p, d); reason != "" {
+		writeErr(w, r, 422, "validation", "previews need an active project; "+reason)
+		return false
 	}
+	// Queue abuse caps: global concurrency is 1, so bound queued work.
+	queuedProject, queuedAccount := s.activeDeploymentCounts(r.Context(), p.OwnerID, p.ID)
 	if queuedProject >= 2 || queuedAccount >= 5 {
 		writeErr(w, r, 429, "queue_full", "too many queued deployments; wait for current ones to finish")
 		return false
@@ -594,10 +632,11 @@ func (s *Server) enqueueDeployment(w http.ResponseWriter, r *http.Request, p *do
 	}
 	job := &domain.Job{ID: domain.NewID(), DeploymentID: d.ID, State: "queued", CreatedAt: now}
 	if err := s.Store.EnqueueJob(r.Context(), job); err != nil {
+		s.failDeployment(r.Context(), d, p, "could not queue the deployment")
 		s.fail(w, r, err)
 		return false
 	}
-	s.logs.Append(d.ID, "Deployment queued ("+d.Source+") for "+p.Slug)
+	s.logs.Append(d.ID, "Deployment queued ("+d.Source+") for "+d.SiteSlug(p))
 	return true
 }
 
@@ -611,6 +650,8 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request) 
 		// GitHub-source deployment.
 		var req struct {
 			RepositoryID string `json:"repositoryId"`
+			Environment  string `json:"environment"`
+			Branch       string `json:"branch"`
 		}
 		if !decodeJSON(w, r, &req) {
 			return
@@ -620,12 +661,27 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, r, 404, "not_found", "repository not found")
 			return
 		}
+		environment, ok := parseEnvironment(w, r, req.Environment)
+		if !ok {
+			return
+		}
+		branch := repo.ProductionBranch
+		if environment == domain.EnvironmentPreview {
+			branch = req.Branch
+			if !validBranch(branch) {
+				writeErr(w, r, 422, "validation", "a valid branch is required for a preview deployment")
+				return
+			}
+		} else if req.Branch != "" && req.Branch != repo.ProductionBranch {
+			writeErr(w, r, 422, "validation", "production deployments use the production branch")
+			return
+		}
 		repo.ProjectID = p.ID
 		s.Store.UpsertRepository(r.Context(), repo)
 		p.GithubRepoID, p.GithubRepoFullName, p.ProductionBranch = repo.ID, repo.FullName, repo.ProductionBranch
-		d := &domain.Deployment{Source: "github", Branch: repo.ProductionBranch}
+		d := &domain.Deployment{Source: "github", Branch: branch, Environment: environment}
 		if s.enqueueDeployment(w, r, p, d) {
-			writeJSON(w, 202, d)
+			s.writeDeployment(w, r, 202, p, d)
 		}
 		return
 	}
@@ -644,6 +700,10 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request) 
 	defer file.Close()
 	if header.Size > domain.MaxZipCompressedBytes {
 		writeErr(w, r, 413, "too_large", "ZIP must be at most 25 MB")
+		return
+	}
+	environment, ok := parseEnvironment(w, r, r.FormValue("environment"))
+	if !ok {
 		return
 	}
 	// Pre-assign the deployment ID and stage directly at the final path,
@@ -667,12 +727,23 @@ func (s *Server) handleCreateDeployment(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, r, 422, "invalid_zip", err.Error())
 		return
 	}
-	d := &domain.Deployment{ID: deploymentID, Source: "zip", SourcePath: tmpPath}
+	d := &domain.Deployment{ID: deploymentID, Source: "zip", SourcePath: tmpPath, Environment: environment}
 	if !s.enqueueDeployment(w, r, p, d) {
 		os.Remove(tmpPath)
 		return
 	}
-	writeJSON(w, 202, d)
+	s.writeDeployment(w, r, 202, p, d)
+}
+
+func parseEnvironment(w http.ResponseWriter, r *http.Request, environment string) (string, bool) {
+	switch environment {
+	case "", domain.EnvironmentProduction:
+		return domain.EnvironmentProduction, true
+	case domain.EnvironmentPreview:
+		return environment, true
+	}
+	writeErr(w, r, 422, "validation", "environment must be production or preview")
+	return "", false
 }
 
 func (s *Server) ownedDeployment(w http.ResponseWriter, r *http.Request, id string) (*domain.Deployment, *domain.Project) {
@@ -701,8 +772,8 @@ func (s *Server) ownedDeploymentWrite(w http.ResponseWriter, r *http.Request, id
 }
 
 func (s *Server) handleGetDeployment(w http.ResponseWriter, r *http.Request) {
-	if d, _ := s.ownedDeployment(w, r, chi.URLParam(r, "id")); d != nil {
-		writeJSON(w, 200, d)
+	if d, p := s.ownedDeployment(w, r, chi.URLParam(r, "id")); d != nil {
+		s.writeDeployment(w, r, 200, p, d)
 	}
 }
 
@@ -727,18 +798,24 @@ func (s *Server) handleDeploymentLogStream(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
+	var lines []string
 	var ch chan string
-	if !d.Terminal() {
-		ch = s.logs.Subscribe(d.ID)
+	if d.Terminal() {
+		lines = s.logs.Lines(d.ID)
+	} else {
+		lines, ch = s.logs.Subscribe(d.ID)
 		if ch == nil {
 			writeErr(w, r, 429, "rate_limited", "too many log streams; retry shortly")
 			return
 		}
 		defer s.logs.Unsubscribe(d.ID, ch)
 	}
-	for _, line := range s.logs.Lines(d.ID) {
+	send := func(line string) {
 		raw, _ := json.Marshal(map[string]string{"line": line})
 		fmt.Fprintf(w, "data: %s\n\n", raw)
+	}
+	for _, line := range lines {
+		send(line)
 	}
 	flusher.Flush()
 	if d.Terminal() {
@@ -751,12 +828,14 @@ func (s *Server) handleDeploymentLogStream(w http.ResponseWriter, r *http.Reques
 	for {
 		select {
 		case line := <-ch:
-			raw, _ := json.Marshal(map[string]string{"line": line})
-			fmt.Fprintf(w, "data: %s\n\n", raw)
+			send(line)
 			flusher.Flush()
 		case <-ticker.C:
 			current, err := s.Store.GetDeployment(r.Context(), d.ID)
 			if err == nil && current.Terminal() {
+				for len(ch) > 0 {
+					send(<-ch)
+				}
 				fmt.Fprintf(w, "event: done\ndata: {\"status\":%q}\n\n", current.Status)
 				flusher.Flush()
 				return
@@ -774,26 +853,36 @@ func (s *Server) handleRedeploy(w http.ResponseWriter, r *http.Request) {
 	if d == nil {
 		return
 	}
-	if deps, err := s.Store.ListDeploymentsByProject(r.Context(), p.ID); err == nil {
-		for _, dep := range deps {
-			if !dep.Terminal() {
-				writeErr(w, r, 409, "conflict", "a deployment is already in progress for this project")
-				return
-			}
+	deps, err := s.Store.ListDeploymentsByProject(r.Context(), p.ID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	for _, dep := range deps {
+		if !dep.Terminal() {
+			writeErr(w, r, 409, "conflict", "a deployment is already in progress for this project")
+			return
 		}
 	}
 	var next *domain.Deployment
 	if d.Source == "github" {
-		next = &domain.Deployment{Source: "github", Branch: d.Branch, CommitSHA: d.CommitSHA}
+		next = &domain.Deployment{Source: "github", Branch: d.Branch, CommitSHA: d.CommitSHA, Environment: d.Environment, CommitMessage: d.CommitMessage, CommitAuthor: d.CommitAuthor}
+	} else if d.IsPreview() {
+		writeErr(w, r, 422, "validation", "a ZIP preview cannot be redeployed; upload the ZIP again")
+		return
 	} else if d.Status == "success" {
 		// ZIP source is deleted after deploy; redeploy re-activates the release.
-		next = &domain.Deployment{Source: "redeploy", TargetDeploymentID: d.ID}
+		if !retainedReleases(deps)[releaseOf(d)] {
+			writeErr(w, r, 422, "validation", "that release is no longer retained; upload the ZIP again")
+			return
+		}
+		next = &domain.Deployment{Source: "redeploy", TargetDeploymentID: releaseOf(d)}
 	} else {
 		writeErr(w, r, 422, "validation", "only a successful deployment or a GitHub deployment can be redeployed; upload the ZIP again")
 		return
 	}
 	if s.enqueueDeployment(w, r, p, next) {
-		writeJSON(w, 202, next)
+		s.writeDeployment(w, r, 202, p, next)
 	}
 }
 
@@ -802,32 +891,35 @@ func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
 	if d == nil {
 		return
 	}
-	if d.Status != "success" {
-		writeErr(w, r, 422, "validation", "can only roll back to a successful deployment")
+	if d.Status != "success" || d.IsPreview() {
+		writeErr(w, r, 422, "validation", "can only roll back to a successful production deployment")
 		return
 	}
-	next := &domain.Deployment{Source: "rollback", TargetDeploymentID: d.ID}
+	deps, err := s.Store.ListDeploymentsByProject(r.Context(), p.ID)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if !retainedReleases(deps)[releaseOf(d)] {
+		writeErr(w, r, 422, "validation", "that release is no longer retained")
+		return
+	}
+	next := &domain.Deployment{Source: "rollback", TargetDeploymentID: releaseOf(d)}
 	if s.enqueueDeployment(w, r, p, next) {
-		writeJSON(w, 202, next)
+		s.writeDeployment(w, r, 202, p, next)
 	}
 }
 
 func (s *Server) handleCancelDeployment(w http.ResponseWriter, r *http.Request) {
-	d, _ := s.ownedDeploymentWrite(w, r, chi.URLParam(r, "id"))
+	d, p := s.ownedDeploymentWrite(w, r, chi.URLParam(r, "id"))
 	if d == nil {
 		return
 	}
-	if d.Status != "queued" {
-		writeErr(w, r, 422, "validation", "only queued deployments can be cancelled")
+	if d.Terminal() || !s.cancelDeployment(r.Context(), d, p) {
+		writeErr(w, r, 422, "validation", "only queued or building deployments can be cancelled")
 		return
 	}
-	s.Store.CancelQueuedJob(r.Context(), d.ID)
-	now := time.Now().UTC()
-	d.Status = "cancelled"
-	d.FinishedAt = &now
-	s.Store.UpdateDeployment(r.Context(), d)
-	s.logs.Append(d.ID, "Deployment cancelled")
-	writeJSON(w, 200, d)
+	s.writeDeployment(w, r, 200, p, d)
 }
 
 // --- Env vars (public build-time values, encrypted at rest, masked in API) ---
@@ -1234,8 +1326,8 @@ func (s *Server) handleGithubWebhook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, r, 400, "bad_request", "invalid push payload")
 		return
 	}
-	if push.Deleted {
-		writeJSON(w, 200, map[string]bool{"ignored": true})
+	if !strings.HasPrefix(push.Ref, "refs/heads/") {
+		writeJSON(w, 200, map[string]any{"ignored": true, "reason": "not a branch"})
 		return
 	}
 	repo, err := s.Store.GetRepositoryByGithubID(r.Context(), push.Repository.ID)
@@ -1243,51 +1335,86 @@ func (s *Server) handleGithubWebhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ignored": true, "reason": "repository not connected to a project"})
 		return
 	}
-	if push.Branch() != repo.ProductionBranch {
-		writeJSON(w, 200, map[string]any{"ignored": true, "reason": "not the production branch"})
-		return
-	}
+	branch := push.Branch()
+	preview := branch != repo.ProductionBranch
 	project, err := s.Store.GetProject(r.Context(), repo.ProjectID)
 	if err != nil {
 		writeJSON(w, 200, map[string]bool{"ignored": true})
 		return
 	}
+	retry := func(err error) {
+		if deliveryID != "" {
+			s.Store.DeleteWebhookDelivery(r.Context(), deliveryID)
+		}
+		s.fail(w, r, err)
+	}
+	if push.Deleted {
+		removed := false
+		if preview {
+			if removed, err = s.removeBranchPreview(r.Context(), project, branch); err != nil {
+				retry(err)
+				return
+			}
+		}
+		writeJSON(w, 200, map[string]bool{"ignored": !removed, "removed": removed})
+		return
+	}
+	if preview && !project.PreviewDeployments {
+		writeJSON(w, 200, map[string]any{"ignored": true, "reason": "not the production branch"})
+		return
+	}
 	owner, err := s.Store.GetProfile(r.Context(), project.OwnerID)
-	if err != nil || !owner.EmailVerified || project.Status == "deleted" || project.Status == "suspended" {
+	if err != nil || !owner.EmailVerified {
 		writeJSON(w, 200, map[string]any{"ignored": true, "reason": "owner/project not eligible"})
 		return
 	}
 	now := time.Now().UTC()
 	d := &domain.Deployment{
 		ID: domain.NewID(), ProjectID: project.ID, Source: "github", Status: "queued",
-		CommitSHA: push.After, Branch: push.Branch(), Framework: project.Framework,
-		QueuedAt: now, CreatedAt: now,
+		CommitSHA: push.After, Branch: branch, Framework: project.Framework,
+		Environment: domain.EnvironmentProduction,
+		QueuedAt:    now, CreatedAt: now,
 	}
-	// Coalesce: a queued GitHub deployment for this project already covers
-	// the latest push; don't stack queue entries.
-	if deps, err := s.Store.ListDeploymentsByProject(r.Context(), project.ID); err == nil {
-		for _, dep := range deps {
-			if dep.Source == "github" && dep.Status == "queued" {
-				writeJSON(w, 200, map[string]any{"ignored": true, "reason": "deployment already queued"})
-				return
-			}
+	if preview {
+		d.Environment = domain.EnvironmentPreview
+	}
+	if head := push.HeadCommit; head != nil {
+		message, _, _ := strings.Cut(head.Message, "\n")
+		d.CommitMessage = truncateRunes(strings.TrimSpace(message), 200)
+		d.CommitAuthor = truncateRunes(head.Author.Name, 100)
+	}
+	if publishBlocked(project, d) != "" {
+		writeJSON(w, 200, map[string]any{"ignored": true, "reason": "owner/project not eligible"})
+		return
+	}
+	s.pushMu.Lock()
+	defer s.pushMu.Unlock()
+	queuedID, err := s.coalesceQueuedPush(r.Context(), d)
+	if err != nil {
+		retry(err)
+		return
+	}
+	if queuedID != "" {
+		s.logs.Append(queuedID, "Updated to the newer push of "+branch)
+		writeJSON(w, 202, map[string]any{"deploymentId": queuedID, "coalesced": true})
+		return
+	}
+	if preview {
+		if inProject, inAccount := s.activeDeploymentCounts(r.Context(), project.OwnerID, project.ID); inProject >= 2 || inAccount >= 5 {
+			writeJSON(w, 200, map[string]any{"ignored": true, "reason": "too many queued deployments"})
+			return
 		}
 	}
 	if err := s.Store.CreateDeployment(r.Context(), d); err != nil {
-		if deliveryID != "" {
-			s.Store.DeleteWebhookDelivery(r.Context(), deliveryID)
-		}
-		s.fail(w, r, err)
+		retry(err)
 		return
 	}
 	if err := s.Store.EnqueueJob(r.Context(), &domain.Job{ID: domain.NewID(), DeploymentID: d.ID, State: "queued", CreatedAt: now}); err != nil {
-		if deliveryID != "" {
-			s.Store.DeleteWebhookDelivery(r.Context(), deliveryID)
-		}
-		s.fail(w, r, err)
+		s.failDeployment(r.Context(), d, project, "could not queue the deployment")
+		retry(err)
 		return
 	}
-	s.logs.Append(d.ID, fmt.Sprintf("Queued from GitHub push %s@%s", repo.FullName, push.Branch()))
+	s.logs.Append(d.ID, fmt.Sprintf("Queued from GitHub push %s@%s", repo.FullName, branch))
 	writeJSON(w, 202, map[string]string{"deploymentId": d.ID})
 }
 
@@ -1361,7 +1488,11 @@ func (s *Server) handleAdminSuspend(suspend bool) http.HandlerFunc {
 			return
 		}
 		if suspend {
-			if err := s.publisherCall(r, "pause", p.Slug, "", nil); err != nil {
+			err := s.publisherCall(r.Context(), "pause", p.Slug, "", false)
+			if err == nil {
+				err = s.previewCall(r.Context(), p, "pause")
+			}
+			if err != nil {
 				writeErr(w, r, 502, "publisher_error", "publisher unreachable; project not suspended")
 				return
 			}
@@ -1420,11 +1551,8 @@ func (s *Server) handleAdminCancelDeployment(w http.ResponseWriter, r *http.Requ
 		writeErr(w, r, 409, "conflict", "deployment is publishing and cannot be cancelled safely")
 		return
 	}
-	if d.Status == "queued" {
-		s.Store.CancelQueuedJob(r.Context(), d.ID)
-	}
-	s.setStatus(r.Context(), d, "cancelled")
-	if d.Status != "cancelled" {
+	p, _ := s.Store.GetProject(r.Context(), d.ProjectID)
+	if !s.cancelDeployment(r.Context(), d, p) {
 		writeErr(w, r, 409, "conflict", "deployment could not be cancelled from state "+d.Status)
 		return
 	}
@@ -1572,7 +1700,7 @@ func (s *Server) publisherStats(r *http.Request) (map[string]int64, bool, map[st
 	var sitesOK, bwOK bool
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go func() { defer wg.Done(); sites, sitesOK = s.publisherSites(r) }()
+	go func() { defer wg.Done(); sites, sitesOK = s.publisherSites(r.Context(), 2*time.Second) }()
 	go func() { defer wg.Done(); bw, bwOK = s.publisherBandwidth(r) }()
 	wg.Wait()
 	pubStats.mu.Lock()
@@ -1582,18 +1710,36 @@ func (s *Server) publisherStats(r *http.Request) (map[string]int64, bool, map[st
 	return sites, sitesOK, bw, bwOK
 }
 
-func (s *Server) publisherSites(r *http.Request) (map[string]int64, bool) {
+type publishedSite struct {
+	Slug         string `json:"slug"`
+	StorageBytes int64  `json:"storageBytes"`
+	Paused       bool   `json:"paused"`
+}
+
+func (s *Server) publisherSites(ctx context.Context, timeout time.Duration) (map[string]int64, bool) {
+	sites, ok := s.publisherSiteList(ctx, timeout)
+	if !ok {
+		return nil, false
+	}
+	m := map[string]int64{}
+	for _, site := range sites {
+		m[site.Slug] = site.StorageBytes
+	}
+	return m, true
+}
+
+func (s *Server) publisherSiteList(ctx context.Context, timeout time.Duration) ([]publishedSite, bool) {
 	token, err := pubtoken.Mint(s.Cfg.PublisherHMACKey, pubtoken.Claims{Action: "admin"}, 5*time.Minute)
 	if err != nil {
 		return nil, false
 	}
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet,
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		strings.TrimRight(s.Cfg.PublisherURL, "/")+"/sites", nil)
 	if err != nil {
 		return nil, false
 	}
 	req.Header.Set("X-Publish-Token", token)
-	resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: timeout}).Do(req)
 	if err != nil {
 		return nil, false
 	}
@@ -1602,17 +1748,10 @@ func (s *Server) publisherSites(r *http.Request) (map[string]int64, bool) {
 		return nil, false
 	}
 	var out struct {
-		Sites []struct {
-			Slug         string `json:"slug"`
-			StorageBytes int64  `json:"storageBytes"`
-		} `json:"sites"`
+		Sites []publishedSite `json:"sites"`
 	}
 	if json.NewDecoder(resp.Body).Decode(&out) != nil {
 		return nil, false
 	}
-	m := map[string]int64{}
-	for _, site := range out.Sites {
-		m[site.Slug] = site.StorageBytes
-	}
-	return m, true
+	return out.Sites, true
 }

@@ -46,6 +46,27 @@ describe('DeploymentRow', () => {
     expect(screen.getByRole('link', { name: 'Project' })).toHaveAttribute('href', '/projects/proj-1');
   });
 
+  it('badges the environment and prefers the commit message, with a Visit link when viewable', () => {
+    const { rerender } = render(<MemoryRouter><ul><DeploymentRow d={deployment} /></ul></MemoryRouter>);
+    expect(screen.getByText('Production')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /Visit/ })).not.toBeInTheDocument();
+
+    rerender(
+      <MemoryRouter>
+        <ul>
+          <DeploymentRow showProject d={{
+            ...deployment, environment: 'preview', commitMessage: 'Add hero\n\nbody', projectName: 'Portfolio', url: 'https://p.test',
+          }} />
+        </ul>
+      </MemoryRouter>,
+    );
+    expect(screen.getByText('Preview')).toBeInTheDocument();
+    expect(screen.queryByText('Production')).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Add hero/ })).toHaveAttribute('href', '/deployments/dep-123456789');
+    expect(screen.getByRole('link', { name: 'Portfolio' })).toHaveAttribute('href', '/projects/proj-1');
+    expect(screen.getByRole('link', { name: /Visit/ })).toHaveAttribute('href', 'https://p.test');
+  });
+
   it('surfaces error summary for failed zip deployments', () => {
     render(
       <MemoryRouter>
@@ -103,5 +124,16 @@ describe('UsageBar / states', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('API down');
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ConfirmButton', () => {
+  it('blocks a pending confirmation once disabled', () => {
+    const onConfirm = vi.fn();
+    const button = (disabled: boolean) => <ConfirmButton label="Delete" confirmLabel="Yes, delete" disabled={disabled} onConfirm={onConfirm} />;
+    const view = render(button(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    view.rerender(button(true));
+    expect(screen.getByRole('button', { name: 'Yes, delete' })).toBeDisabled();
   });
 });

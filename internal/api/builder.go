@@ -240,6 +240,11 @@ func (s *Server) handleBuilderPublishToken(w http.ResponseWriter, r *http.Reques
 		writeErr(w, r, 422, "quota_exceeded", "project output exceeds 100 MB")
 		return
 	}
+	if reason := publishBlocked(p, d); reason != "" {
+		s.failDeployment(r.Context(), d, p, reason)
+		writeErr(w, r, 422, "validation", reason)
+		return
+	}
 	{
 		usage := s.usageFor(r, p.OwnerID)
 		if usage.StorageBytes+req.OutputBytes > domain.MaxAccountStorage {
@@ -249,12 +254,16 @@ func (s *Server) handleBuilderPublishToken(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	s.setStatus(r.Context(), d, "publishing")
+	if d.Status != "publishing" {
+		writeErr(w, r, 409, "conflict", "deployment cannot publish from state "+d.Status)
+		return
+	}
 	if req.OutputSHA256 == "" {
 		writeErr(w, r, 422, "validation", "output_sha256 is required")
 		return
 	}
 	token, err := pubtoken.Mint(s.Cfg.PublisherHMACKey, pubtoken.Claims{
-		Action: "publish", Slug: p.Slug, DeploymentID: d.ID, OutputSHA256: req.OutputSHA256,
+		Action: "publish", Slug: d.SiteSlug(p), DeploymentID: d.ID, OutputSHA256: req.OutputSHA256,
 	}, domain.PublishTimeout)
 	if err != nil {
 		s.fail(w, r, err)
@@ -291,7 +300,7 @@ func (s *Server) handleBuilderComplete(w http.ResponseWriter, r *http.Request) {
 	}
 	// Publisher is the source of truth: verify the release is actually live
 	// and read real storage accounting from it.
-	storage, live := s.publisherSiteStorage(r, p.Slug, d.ID)
+	storage, live := s.publisherSiteStorage(r, d.SiteSlug(p), d.ID)
 	if !live {
 		writeErr(w, r, 409, "conflict", "publisher does not have this release live")
 		return

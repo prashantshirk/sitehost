@@ -1,5 +1,5 @@
 import type {
-  AdminOverview, CreateProjectInput, Deployment, EnvVar, GithubRepository,
+  AdminOverview, CreateProjectInput, Deployment, DeploymentEnvironment, EnvVar, GithubRepository,
   GithubStatus, Notification, Project, Usage, User,
 } from './types';
 
@@ -65,7 +65,10 @@ export const endpoints = {
   resumeProject: (id: string) => post<Project>(`/api/projects/${id}/resume`),
   restoreProject: (id: string) => post<Project>(`/api/projects/${id}/restore`),
   projectDeployments: (id: string) => api<Deployment[]>(`/api/projects/${id}/deployments`),
-  createDeployment: (id: string, repositoryId: string) => post<Deployment>(`/api/projects/${id}/deployments`, { repositoryId }),
+  deployments: () => api<Deployment[]>('/api/deployments'),
+  createDeployment: (id: string, repositoryId: string, options: { environment?: DeploymentEnvironment; branch?: string } = {}) =>
+    post<Deployment>(`/api/projects/${id}/deployments`, { repositoryId, ...options }),
+  promoteDeployment: (id: string) => post<Deployment>(`/api/deployments/${id}/promote`),
   deployment: (id: string) => api<Deployment>(`/api/deployments/${id}`),
   deploymentLogs: (id: string) => api<{ lines: string[] }>(`/api/deployments/${id}/logs`),
   redeploy: (id: string) => post<Deployment>(`/api/deployments/${id}/redeploy`),
@@ -105,7 +108,7 @@ export const endpoints = {
 };
 
 /** ZIP upload with real progress via XHR (fetch has no upload progress). */
-export function uploadZip(projectId: string, file: File, onProgress: (pct: number) => void): Promise<Deployment> {
+export function uploadZip(projectId: string, file: File, onProgress: (pct: number) => void, environment: DeploymentEnvironment = 'production'): Promise<Deployment> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', `/api/projects/${projectId}/deployments`);
@@ -120,6 +123,7 @@ export function uploadZip(projectId: string, file: File, onProgress: (pct: numbe
     };
     xhr.onerror = () => reject(parseError(0, null));
     const form = new FormData();
+    form.append('environment', environment);
     form.append('file', file);
     xhr.send(form);
   });

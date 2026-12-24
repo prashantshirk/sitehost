@@ -3,31 +3,40 @@ import { formatDate } from '../lib/format';
 import { btnSecondary, EmptyState, ErrorState, PageHeader, Spinner, useAsync } from '../components/shared';
 import { useState } from 'react';
 import { toast } from '../components/ui/sonner';
+import { NOTIFICATIONS_CHANGED } from '../components/shell/events';
 
 export default function Notifications() {
-  const { data, error, loading, reload, setData } = useAsync(() => endpoints.notifications());
+  const { data, error, reload, setData } = useAsync(() => endpoints.notifications());
   const [actionError, setActionError] = useState<string | null>(null);
   const unread = data?.filter((n) => !n.read).length ?? 0;
+  const [busy, setBusy] = useState(false);
 
-  const markRead = async (id: string) => {
+  const markRead = async (ids: string[]) => {
     setActionError(null);
-    try {
-      await endpoints.markNotificationRead(id);
-      setData((prev) => prev?.map((n) => (n.id === id ? { ...n, read: true } : n)) ?? prev); toast('Notification marked read');
-    } catch (e) { setActionError(errorMessage(e)); }
+    setBusy(true);
+    const results = await Promise.allSettled(ids.map((id) => endpoints.markNotificationRead(id)));
+    const done = new Set(ids.filter((_, i) => results[i].status === 'fulfilled'));
+    const failures = results.filter((r) => r.status === 'rejected');
+    setBusy(false);
+    if (done.size) {
+      setData((prev) => prev?.map((n) => (done.has(n.id) ? { ...n, read: true } : n)) ?? prev);
+      window.dispatchEvent(new Event(NOTIFICATIONS_CHANGED));
+    }
+    if (!failures.length) toast(ids.length === 1 ? 'Notification marked read' : 'All notifications marked read');
+    else {
+      const reason = errorMessage(failures[0].reason);
+      setActionError(ids.length === 1 ? reason : `${failures.length} of ${ids.length} could not be marked as read: ${reason}`);
+    }
   };
-  const markAll = async () => {
-    for (const n of data?.filter((x) => !x.read) ?? []) await markRead(n.id);
-  };
+  const markAll = () => markRead(data?.filter((n) => !n.read).map((n) => n.id) ?? []);
 
   return (
     <>
-      <PageHeader title="Notifications" description={unread ? `${unread} unread` : 'All caught up.'}
-        action={unread > 0 ? <button type="button" className={btnSecondary} onClick={markAll}>Mark all read</button> : undefined} />
+      <PageHeader title="Notifications" description={data ? (unread ? `${unread} unread` : 'All caught up.') : undefined}
+        action={unread > 0 ? <button type="button" className={btnSecondary} disabled={busy} onClick={markAll}>Mark all as read</button> : undefined} />
       {actionError && <p className="mb-4 text-sm text-red-600 dark:text-red-400" role="alert">{actionError}</p>}
-      {loading ? <Spinner label="Loading notifications…" />
-        : error ? <ErrorState message={error} onRetry={reload} />
-        : !data?.length ? <EmptyState title="No notifications" body="Deployment results and account notices will appear here." />
+      {!data ? (error ? <ErrorState message={error} onRetry={reload} /> : <Spinner label="Loading notifications…" />)
+        : !data.length ? <EmptyState title="No notifications" body="Deployment results and account notices will appear here." />
         : (
           <ul className="divide-y divide-border rounded-md border border-border bg-card">
             {data.map((n) => (
@@ -40,7 +49,7 @@ export default function Notifications() {
                     <p className="mt-1 text-xs text-muted-foreground">{n.type} · {formatDate(n.createdAt)}</p>
                   </div>
                   {!n.read && (
-                    <button type="button" className={btnSecondary} onClick={() => markRead(n.id)}>Mark read</button>
+                    <button type="button" className={btnSecondary} disabled={busy} onClick={() => markRead([n.id])}>Mark read</button>
                   )}
                 </div>
               </li>

@@ -93,13 +93,13 @@ func (s *Postgres) ListProfiles(ctx context.Context) ([]*domain.Profile, error) 
 	return out, rows.Err()
 }
 
-const projectCols = `id,owner_id,name,slug,framework,root_dir,package_manager,node_version,spa_fallback,status,storage_bytes,current_deployment_id,deleted_at,created_at,updated_at,quota_storage_bytes_override`
+const projectCols = `id,owner_id,name,slug,framework,root_dir,package_manager,node_version,spa_fallback,status,storage_bytes,current_deployment_id,deleted_at,created_at,updated_at,quota_storage_bytes_override,preview_deployments`
 
 func scanProject(row pgx.Row) (*domain.Project, error) {
 	var p domain.Project
 	var fw string
 	var current *string
-	err := row.Scan(&p.ID, &p.OwnerID, &p.Name, &p.Slug, &fw, &p.RootDir, &p.PackageManager, &p.NodeVersion, &p.SPAFallback, &p.Status, &p.StorageBytes, &current, &p.DeletedAt, &p.CreatedAt, &p.UpdatedAt, &p.QuotaStorageOverride)
+	err := row.Scan(&p.ID, &p.OwnerID, &p.Name, &p.Slug, &fw, &p.RootDir, &p.PackageManager, &p.NodeVersion, &p.SPAFallback, &p.Status, &p.StorageBytes, &current, &p.DeletedAt, &p.CreatedAt, &p.UpdatedAt, &p.QuotaStorageOverride, &p.PreviewDeployments)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -127,9 +127,9 @@ func (s *Postgres) enrichProject(ctx context.Context, p *domain.Project) {
 }
 
 func (s *Postgres) CreateProject(ctx context.Context, p *domain.Project) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO projects (id,owner_id,name,slug,framework,root_dir,package_manager,node_version,spa_fallback,status)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-		p.ID, p.OwnerID, p.Name, p.Slug, string(p.Framework), p.RootDir, p.PackageManager, p.NodeVersion, p.SPAFallback, p.Status)
+	_, err := s.pool.Exec(ctx, `INSERT INTO projects (id,owner_id,name,slug,framework,root_dir,package_manager,node_version,spa_fallback,status,preview_deployments)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+		p.ID, p.OwnerID, p.Name, p.Slug, string(p.Framework), p.RootDir, p.PackageManager, p.NodeVersion, p.SPAFallback, p.Status, p.PreviewDeployments)
 	if err != nil && isUniqueViolation(err) {
 		return domain.ErrConflict
 	}
@@ -189,8 +189,8 @@ func (s *Postgres) UpdateProject(ctx context.Context, p *domain.Project) error {
 	if p.CurrentDeploymentID != "" {
 		current = p.CurrentDeploymentID
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE projects SET name=$2,framework=$3,root_dir=$4,package_manager=$5,node_version=$6,spa_fallback=$7,status=$8,storage_bytes=$9,current_deployment_id=$10,deleted_at=$11,quota_storage_bytes_override=$12,updated_at=now() WHERE id=$1`,
-		p.ID, p.Name, string(p.Framework), p.RootDir, p.PackageManager, p.NodeVersion, p.SPAFallback, p.Status, p.StorageBytes, current, p.DeletedAt, p.QuotaStorageOverride)
+	tag, err := s.pool.Exec(ctx, `UPDATE projects SET name=$2,framework=$3,root_dir=$4,package_manager=$5,node_version=$6,spa_fallback=$7,status=$8,storage_bytes=$9,current_deployment_id=$10,deleted_at=$11,quota_storage_bytes_override=$12,preview_deployments=$13,updated_at=now() WHERE id=$1`,
+		p.ID, p.Name, string(p.Framework), p.RootDir, p.PackageManager, p.NodeVersion, p.SPAFallback, p.Status, p.StorageBytes, current, p.DeletedAt, p.QuotaStorageOverride, p.PreviewDeployments)
 	if err != nil && isUniqueViolation(err) {
 		return domain.ErrConflict
 	}
@@ -204,13 +204,13 @@ func (s *Postgres) DeleteProjectRow(ctx context.Context, id string) error {
 	return err
 }
 
-const deploymentCols = `id,project_id,source,status,commit_sha,branch,framework,output_bytes,error_summary,release_id,COALESCE(rollback_of_deployment_id::text,''),COALESCE(source_path,''),queued_at,started_at,finished_at,created_at`
+const deploymentCols = `id,project_id,source,status,commit_sha,branch,framework,output_bytes,error_summary,release_id,COALESCE(rollback_of_deployment_id::text,''),COALESCE(source_path,''),queued_at,started_at,finished_at,created_at,environment,COALESCE(commit_message,''),COALESCE(commit_author,'')`
 
 func scanDeployment(row pgx.Row) (*domain.Deployment, error) {
 	var d domain.Deployment
 	var fw string
 	var sha, branch, errSummary, release *string
-	err := row.Scan(&d.ID, &d.ProjectID, &d.Source, &d.Status, &sha, &branch, &fw, &d.OutputBytes, &errSummary, &release, &d.TargetDeploymentID, &d.SourcePath, &d.QueuedAt, &d.StartedAt, &d.FinishedAt, &d.CreatedAt)
+	err := row.Scan(&d.ID, &d.ProjectID, &d.Source, &d.Status, &sha, &branch, &fw, &d.OutputBytes, &errSummary, &release, &d.TargetDeploymentID, &d.SourcePath, &d.QueuedAt, &d.StartedAt, &d.FinishedAt, &d.CreatedAt, &d.Environment, &d.CommitMessage, &d.CommitAuthor)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -231,9 +231,12 @@ func scanDeployment(row pgx.Row) (*domain.Deployment, error) {
 }
 
 func (s *Postgres) CreateDeployment(ctx context.Context, d *domain.Deployment) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO deployments (id,project_id,source,status,commit_sha,branch,framework,queued_at,rollback_of_deployment_id,source_path)
-		VALUES ($1,$2,$3,$4,NULLIF($5,''),NULLIF($6,''),$7,$8,NULLIF($9,'')::uuid,NULLIF($10,''))`,
-		d.ID, d.ProjectID, d.Source, d.Status, d.CommitSHA, d.Branch, string(d.Framework), d.QueuedAt, d.TargetDeploymentID, d.SourcePath)
+	if d.Environment == "" {
+		d.Environment = domain.EnvironmentProduction
+	}
+	_, err := s.pool.Exec(ctx, `INSERT INTO deployments (id,project_id,source,status,commit_sha,branch,framework,queued_at,rollback_of_deployment_id,source_path,environment,commit_message,commit_author)
+		VALUES ($1,$2,$3,$4,NULLIF($5,''),NULLIF($6,''),$7,$8,NULLIF($9,'')::uuid,NULLIF($10,''),$11,NULLIF($12,''),NULLIF($13,''))`,
+		d.ID, d.ProjectID, d.Source, d.Status, d.CommitSHA, d.Branch, string(d.Framework), d.QueuedAt, d.TargetDeploymentID, d.SourcePath, d.Environment, d.CommitMessage, d.CommitAuthor)
 	return err
 }
 func (s *Postgres) GetDeployment(ctx context.Context, id string) (*domain.Deployment, error) {
@@ -258,6 +261,9 @@ func (s *Postgres) listDeployments(ctx context.Context, query string, args ...an
 func (s *Postgres) ListDeploymentsByProject(ctx context.Context, projectID string) ([]*domain.Deployment, error) {
 	return s.listDeployments(ctx, `SELECT `+deploymentCols+` FROM deployments WHERE project_id=$1 ORDER BY created_at DESC`, projectID)
 }
+func (s *Postgres) ListDeploymentsByOwner(ctx context.Context, ownerID string, limit int) ([]*domain.Deployment, error) {
+	return s.listDeployments(ctx, `SELECT `+deploymentCols+` FROM deployments WHERE project_id IN (SELECT id FROM projects WHERE owner_id=$1 AND status<>'deleted') ORDER BY created_at DESC LIMIT $2`, ownerID, limit)
+}
 func (s *Postgres) ListAllDeployments(ctx context.Context, limit int) ([]*domain.Deployment, error) {
 	if limit <= 0 {
 		limit = 100
@@ -268,8 +274,8 @@ func (s *Postgres) UpdateDeployment(ctx context.Context, d *domain.Deployment) e
 	if len(d.ErrorSummary) > 1900 {
 		d.ErrorSummary = d.ErrorSummary[:1900]
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE deployments SET status=$2,commit_sha=NULLIF($3,''),branch=NULLIF($4,''),output_bytes=$5,error_summary=NULLIF($6,''),release_id=NULLIF($7,'')::uuid,started_at=$8,finished_at=$9,source_path=NULLIF($10,'') WHERE id=$1`,
-		d.ID, d.Status, d.CommitSHA, d.Branch, d.OutputBytes, d.ErrorSummary, d.ReleaseID, d.StartedAt, d.FinishedAt, d.SourcePath)
+	tag, err := s.pool.Exec(ctx, `UPDATE deployments SET status=$2,commit_sha=NULLIF($3,''),branch=NULLIF($4,''),output_bytes=$5,error_summary=NULLIF($6,''),release_id=NULLIF($7,'')::uuid,started_at=$8,finished_at=$9,source_path=NULLIF($10,''),commit_message=NULLIF($11,''),commit_author=NULLIF($12,'') WHERE id=$1`,
+		d.ID, d.Status, d.CommitSHA, d.Branch, d.OutputBytes, d.ErrorSummary, d.ReleaseID, d.StartedAt, d.FinishedAt, d.SourcePath, d.CommitMessage, d.CommitAuthor)
 	if err == nil && tag.RowsAffected() == 0 {
 		return domain.ErrNotFound
 	}

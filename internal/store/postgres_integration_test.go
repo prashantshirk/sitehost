@@ -117,6 +117,41 @@ func TestPostgresMigrationsAndStore(t *testing.T) {
 	if loadedTarget.SourcePath != "/tmp/uploads/x.zip" {
 		t.Fatalf("source path=%q", loadedTarget.SourcePath)
 	}
+	project.PreviewDeployments = true
+	if err := st.UpdateProject(ctx, project); err != nil {
+		t.Fatal(err)
+	}
+	loadedProject, err := st.GetProject(ctx, project.ID)
+	if err != nil || !loadedProject.PreviewDeployments {
+		t.Fatalf("preview flag not persisted: %+v err=%v", loadedProject, err)
+	}
+	preview := &domain.Deployment{
+		ID: domain.NewID(), ProjectID: project.ID, Source: "github", Status: "queued",
+		Environment: domain.EnvironmentPreview, Branch: "feature/x", CommitMessage: "first", CommitAuthor: "Ada",
+		Framework: domain.FrameworkPlain, QueuedAt: time.Now().UTC(), CreatedAt: time.Now().UTC(),
+	}
+	if err := st.CreateDeployment(ctx, preview); err != nil {
+		t.Fatal(err)
+	}
+	preview.CommitMessage, preview.CommitSHA = "second", strings.Repeat("a", 40)
+	if err := st.UpdateDeployment(ctx, preview); err != nil {
+		t.Fatal(err)
+	}
+	owned, err := st.ListDeploymentsByOwner(ctx, userID, 100)
+	if err != nil || len(owned) != 3 {
+		t.Fatalf("owned deployments=%d err=%v", len(owned), err)
+	}
+	for _, d := range owned {
+		if d.ID == preview.ID && (!d.IsPreview() || d.CommitMessage != "second" || d.CommitAuthor != "Ada" || d.CommitSHA != preview.CommitSHA) {
+			t.Fatalf("preview round trip=%+v", d)
+		}
+		if d.ID == target.ID && d.Environment != domain.EnvironmentProduction {
+			t.Fatalf("default environment=%q", d.Environment)
+		}
+	}
+	if others, err := st.ListDeploymentsByOwner(ctx, domain.NewID(), 100); err != nil || len(others) != 0 {
+		t.Fatalf("other owner sees %d deployments err=%v", len(others), err)
+	}
 	// FIFO claim.
 	job := &domain.Job{ID: domain.NewID(), DeploymentID: target.ID, State: "queued", CreatedAt: time.Now().UTC()}
 	if err := st.EnqueueJob(ctx, job); err != nil {

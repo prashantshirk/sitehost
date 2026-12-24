@@ -251,7 +251,13 @@ type PushEvent struct {
 	Installation struct {
 		ID int64 `json:"id"`
 	} `json:"installation"`
-	Deleted bool `json:"deleted"`
+	Deleted    bool `json:"deleted"`
+	HeadCommit *struct {
+		Message string `json:"message"`
+		Author  struct {
+			Name string `json:"name"`
+		} `json:"author"`
+	} `json:"head_commit"`
 }
 
 func (e *PushEvent) Branch() string {

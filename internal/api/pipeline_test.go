@@ -38,7 +38,17 @@ import (
 	"github.com/prashantshirk/sitehost/internal/store"
 )
 
-func TestGithubDeploymentSharedPipeline(t *testing.T) {
+type builderEnv struct {
+	srv        *Server
+	st         *store.Memory
+	api, pub   *httptest.Server
+	project    *domain.Project
+	dispatched chan map[string]any
+	oidcToken  func(jti string) string
+}
+
+func newBuilderEnv(t *testing.T) *builderEnv {
+	t.Helper()
 	// Mock GitHub: workflow dispatch + installation token mint.
 	dispatched := make(chan map[string]any, 1)
 	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -58,7 +68,7 @@ func TestGithubDeploymentSharedPipeline(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer gh.Close()
+	t.Cleanup(gh.Close)
 
 	// Mock OIDC issuer with a local RSA key.
 	oidcKey, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -76,15 +86,15 @@ func TestGithubDeploymentSharedPipeline(t *testing.T) {
 			"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(oidcKey.PublicKey.E)).Bytes()),
 		}}})
 	}))
-	defer oidc.Close()
+	t.Cleanup(oidc.Close)
 
-	oidcToken := func() string {
+	oidcToken := func(jti string) string {
 		header, _ := json.Marshal(map[string]any{"alg": "RS256", "kid": "builder-key", "typ": "JWT"})
 		payload, _ := json.Marshal(map[string]any{
 			"iss": oidc.URL, "aud": "sitehost-platform-api",
 			"repository":   "owner/sitehost-builder",
 			"workflow_ref": "owner/sitehost-builder/.github/workflows/build-and-publish.yml@refs/heads/main",
-			"jti":          "run-1", "exp": time.Now().Add(time.Hour).Unix(),
+			"jti":          jti, "exp": time.Now().Add(time.Hour).Unix(),
 		})
 		input := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(payload)
 		digest := sha256.Sum256([]byte(input))
@@ -93,7 +103,7 @@ func TestGithubDeploymentSharedPipeline(t *testing.T) {
 			t.Fatal(err)
 		}
 		return input + "." + base64.RawURLEncoding.EncodeToString(sig)
-	}()
+	}
 
 	// Publisher + production-mode API (dispatch path, not local builder).
 	pubRoot := t.TempDir()
@@ -102,7 +112,7 @@ func TestGithubDeploymentSharedPipeline(t *testing.T) {
 		t.Fatal(err)
 	}
 	pub := httptest.NewServer(pubSvc.Handler())
-	defer pub.Close()
+	t.Cleanup(pub.Close)
 
 	appKey, _ := rsa.GenerateKey(rand.Reader, 2048)
 	keyPath := filepath.Join(t.TempDir(), "app.pem")
@@ -126,10 +136,10 @@ func TestGithubDeploymentSharedPipeline(t *testing.T) {
 	srv.Github.BaseURL = gh.URL
 	srv.GithubOIDCIssuer = oidc.URL
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	t.Cleanup(cancel)
 	srv.StartWorker(ctx)
 	api := httptest.NewServer(srv.Handler())
-	defer api.Close()
+	t.Cleanup(api.Close)
 
 	now := time.Now().UTC()
 	owner := &domain.Profile{ID: domain.NewID(), Email: "o@example.com", Role: "user", EmailVerified: true, CreatedAt: now, UpdatedAt: now}
@@ -147,6 +157,16 @@ func TestGithubDeploymentSharedPipeline(t *testing.T) {
 		GithubRepoID: 1001, FullName: "owner/site", DefaultBranch: "main",
 		ProductionBranch: "main", ProjectID: project.ID, CreatedAt: now,
 	})
+	return &builderEnv{srv: srv, st: st, api: api, pub: pub, project: project, dispatched: dispatched, oidcToken: oidcToken}
+}
+
+func TestGithubDeploymentSharedPipeline(t *testing.T) {
+	env := newBuilderEnv(t)
+	st, pub, project, dispatched, now := env.st, env.pub, env.project, env.dispatched, time.Now().UTC()
+	ctx := context.Background()
+	oidcToken := env.oidcToken("run-1")
+	api := env.api
+
 	dep := &domain.Deployment{
 		ID: domain.NewID(), ProjectID: project.ID, Source: "github", Status: "queued",
 		CommitSHA: "abc123", Branch: "main", Framework: domain.FrameworkPlain,
@@ -158,7 +178,6 @@ func TestGithubDeploymentSharedPipeline(t *testing.T) {
 	if err := st.EnqueueJob(ctx, &domain.Job{ID: domain.NewID(), DeploymentID: dep.ID, State: "queued", CreatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
-
 	// Worker claims from the same FIFO queue and dispatches to the builder.
 	select {
 	case body := <-dispatched:

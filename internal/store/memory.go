@@ -189,6 +189,9 @@ func (m *Memory) DeleteProjectRow(_ context.Context, id string) error {
 func (m *Memory) CreateDeployment(_ context.Context, d *domain.Deployment) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if d.Environment == "" {
+		d.Environment = domain.EnvironmentProduction
+	}
 	m.deployments[d.ID] = cloneDeployment(d)
 	return nil
 }
@@ -211,6 +214,21 @@ func (m *Memory) ListDeploymentsByProject(_ context.Context, projectID string) (
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
+}
+func (m *Memory) ListDeploymentsByOwner(_ context.Context, ownerID string, limit int) ([]*domain.Deployment, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []*domain.Deployment{}
+	for _, d := range m.deployments {
+		if p, ok := m.projects[d.ProjectID]; ok && p.OwnerID == ownerID && p.Status != "deleted" {
+			out = append(out, cloneDeployment(d))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	if len(out) > limit {
+		out = out[:limit]
+	}
 	return out, nil
 }
 func (m *Memory) ListAllDeployments(_ context.Context, limit int) ([]*domain.Deployment, error) {

@@ -35,6 +35,11 @@ type testEnv struct {
 
 func setup(t *testing.T) *testEnv {
 	t.Helper()
+	return newEnv(t, true)
+}
+
+func newEnv(t *testing.T, startWorker bool) *testEnv {
+	t.Helper()
 	pubRoot := t.TempDir()
 	pubSvc, err := publisher.New(pubRoot, "localhost", "test-hmac-key-0123456789abcdef", nil)
 	if err != nil {
@@ -55,7 +60,9 @@ func setup(t *testing.T) *testEnv {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	srv.StartWorker(ctx)
+	if startWorker {
+		srv.StartWorker(ctx)
+	}
 	api := httptest.NewServer(srv.Handler())
 	t.Cleanup(api.Close)
 	return &testEnv{api: api, pub: pub, srv: srv, dataDir: dataDir, pubRoot: pubRoot}

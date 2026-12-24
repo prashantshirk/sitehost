@@ -4,6 +4,7 @@ package domain
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -104,6 +105,31 @@ func ValidateSlug(slug string) error {
 	return nil
 }
 
+const (
+	EnvironmentProduction = "production"
+	EnvironmentPreview    = "preview"
+)
+
+var previewSlugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,51}[a-z0-9]--[0-9a-f]{8}$`)
+
+func PreviewSlug(projectSlug, projectID, key string) string {
+	prefix := projectSlug
+	if len(prefix) > 53 {
+		prefix = strings.TrimRight(prefix[:53], "-")
+	}
+	sum := sha256.Sum256([]byte(projectID + "/" + key))
+	return prefix + "--" + hex.EncodeToString(sum[:4])
+}
+
+func IsPreviewSlug(slug string) bool { return previewSlugRe.MatchString(slug) }
+
+func ValidateSiteSlug(slug string) error {
+	if IsPreviewSlug(slug) {
+		return nil
+	}
+	return ValidateSlug(slug)
+}
+
 func Slugify(name string) string {
 	s := strings.ToLower(strings.TrimSpace(name))
 	var b strings.Builder
@@ -143,6 +169,7 @@ type Project struct {
 	PackageManager       string     `json:"packageManager"`
 	NodeVersion          string     `json:"nodeVersion"`
 	SPAFallback          bool       `json:"spaFallback"`
+	PreviewDeployments   bool       `json:"previewDeployments"`
 	Status               string     `json:"status"` // active|paused|deleted|suspended
 	StorageBytes         int64      `json:"storageBytes"`
 	QuotaStorageOverride *int64     `json:"quotaStorageBytesOverride,omitempty"`
@@ -157,16 +184,22 @@ type Project struct {
 }
 
 type Deployment struct {
-	ID           string    `json:"id"`
-	ProjectID    string    `json:"projectId"`
-	Source       string    `json:"source"` // zip|github|rollback|redeploy
-	Status       string    `json:"status"` // queued|building|publishing|success|failed|cancelled
-	CommitSHA    string    `json:"commitSha,omitempty"`
-	Branch       string    `json:"branch,omitempty"`
-	Framework    Framework `json:"framework"`
-	OutputBytes  int64     `json:"outputBytes,omitempty"`
-	ErrorSummary string    `json:"errorSummary,omitempty"`
-	ReleaseID    string    `json:"releaseId,omitempty"`
+	ID            string    `json:"id"`
+	ProjectID     string    `json:"projectId"`
+	Source        string    `json:"source"` // zip|github|rollback|redeploy
+	Status        string    `json:"status"` // queued|building|publishing|success|failed|cancelled
+	CommitSHA     string    `json:"commitSha,omitempty"`
+	Branch        string    `json:"branch,omitempty"`
+	Environment   string    `json:"environment"`
+	CommitMessage string    `json:"commitMessage,omitempty"`
+	CommitAuthor  string    `json:"commitAuthor,omitempty"`
+	ProjectName   string    `json:"projectName,omitempty"`
+	URL           string    `json:"url,omitempty"`
+	Rollbackable  bool      `json:"rollbackable"`
+	Framework     Framework `json:"framework"`
+	OutputBytes   int64     `json:"outputBytes,omitempty"`
+	ErrorSummary  string    `json:"errorSummary,omitempty"`
+	ReleaseID     string    `json:"releaseId,omitempty"`
 	// Internal only, never serialised to API clients.
 	SourcePath         string     `json:"-"`
 	TargetDeploymentID string     `json:"-"`
@@ -174,6 +207,19 @@ type Deployment struct {
 	StartedAt          *time.Time `json:"startedAt,omitempty"`
 	FinishedAt         *time.Time `json:"finishedAt,omitempty"`
 	CreatedAt          time.Time  `json:"createdAt"`
+}
+
+func (d *Deployment) IsPreview() bool { return d.Environment == EnvironmentPreview }
+
+func (d *Deployment) SiteSlug(p *Project) string {
+	if !d.IsPreview() {
+		return p.Slug
+	}
+	key := "branch:" + d.Branch
+	if d.Branch == "" {
+		key = "deployment:" + d.ID
+	}
+	return PreviewSlug(p.Slug, p.ID, key)
 }
 
 func (d *Deployment) Terminal() bool {

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -23,6 +24,20 @@ import (
 
 // StartWorker runs the global FIFO deployment queue (concurrency 1).
 func (s *Server) StartWorker(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := s.reconcilePreviews(ctx); err != nil {
+					s.log().Warn("preview reconciliation failed", "err", err)
+				}
+			}
+		}
+	}()
 	go func() {
 		if n, err := s.Store.RecoverStaleJobs(ctx); err == nil && n > 0 {
 			s.log().Info("recovered stale jobs", "count", n)
@@ -48,7 +63,9 @@ func (s *Server) StartWorker(ctx context.Context) {
 	}()
 }
 
-func (s *Server) setStatus(ctx context.Context, d *domain.Deployment, status string) {
+func (s *Server) setStatus(ctx context.Context, d *domain.Deployment, status string, finalLine ...string) {
+	s.deployMu.Lock()
+	defer s.deployMu.Unlock()
 	// Reload authoritative state; terminal states are never overwritten.
 	if current, err := s.Store.GetDeployment(ctx, d.ID); err == nil {
 		if current.Terminal() {
@@ -56,6 +73,9 @@ func (s *Server) setStatus(ctx context.Context, d *domain.Deployment, status str
 			return
 		}
 		d.Status = current.Status
+		if current.Status == "queued" {
+			d.CommitSHA, d.CommitMessage, d.CommitAuthor = current.CommitSHA, current.CommitMessage, current.CommitAuthor
+		}
 	}
 	if d.Status != status && !domain.ValidTransition(d.Status, status) {
 		s.log().Warn("invalid deployment transition rejected", "from", d.Status, "to", status, "deployment", d.ID)
@@ -69,18 +89,34 @@ func (s *Server) setStatus(ctx context.Context, d *domain.Deployment, status str
 	if d.Terminal() {
 		d.FinishedAt = &now
 	}
+	for _, line := range finalLine {
+		s.logs.Append(d.ID, line)
+	}
 	s.Store.UpdateDeployment(ctx, d)
+}
+
+func (s *Server) stopped(ctx context.Context, d *domain.Deployment) bool {
+	if current, err := s.Store.GetDeployment(ctx, d.ID); err == nil && current.Terminal() {
+		*d = *current
+	}
+	return d.Terminal()
 }
 
 func (s *Server) failDeployment(ctx context.Context, d *domain.Deployment, p *domain.Project, reason string) {
 	if len(reason) > 1900 {
 		reason = reason[:1900]
 	}
-	s.logs.Append(d.ID, "Deployment failed: "+reason)
 	d.ErrorSummary = reason
-	s.setStatus(ctx, d, "failed")
+	s.setStatus(ctx, d, "failed", "Deployment failed: "+reason)
+	if d.Status != "failed" {
+		return
+	}
 	if p != nil {
-		s.notify(ctx, p.OwnerID, "deployment_failed", "Deployment failed for "+p.Name, reason)
+		title := "Deployment failed for "
+		if d.IsPreview() {
+			title = "Preview deployment failed for "
+		}
+		s.notify(ctx, p.OwnerID, "deployment_failed", title+p.Name, reason)
 	}
 	s.cleanupDeployment(ctx, d, p)
 }
@@ -89,22 +125,38 @@ func (s *Server) succeedDeployment(ctx context.Context, d *domain.Deployment, p 
 	if d.OutputBytes == 0 {
 		d.OutputBytes = storageBytes
 	}
-	outputBytes := storageBytes
+	fresh, err := s.Store.GetProject(ctx, d.ProjectID)
+	gone := errors.Is(err, domain.ErrNotFound) || (err == nil && fresh.Status == "deleted")
+	if gone || (d.IsPreview() && (err != nil || fresh.Status != "active")) {
+		if derr := s.deleteSite(ctx, p, d.SiteSlug(p)); derr != nil {
+			s.log().Error("could not remove a site published for an inactive project", "slug", d.SiteSlug(p), "err", derr)
+		}
+		s.failDeployment(ctx, d, p, "project is no longer active")
+		return
+	}
 	d.ReleaseID = d.ID
 	if d.Source == "rollback" || d.Source == "redeploy" {
 		d.ReleaseID = d.TargetDeploymentID
 	}
-	s.setStatus(ctx, d, "success")
-	if p != nil {
-		p.StorageBytes = outputBytes
-		p.CurrentDeploymentID = d.ReleaseID
-		if p.Status == "paused" && d.Source != "rollback" {
-			// A fresh deploy does not silently unpause; owner resumes.
-		}
-		s.Store.UpdateProject(ctx, p)
-		s.notify(ctx, p.OwnerID, "deployment_success", "Deployment live for "+p.Name, s.Cfg.ProjectURL(p.Slug))
+	if d.IsPreview() {
+		s.prunePreviews(ctx, fresh, d.SiteSlug(fresh))
 	}
-	s.logs.Append(d.ID, "Deployment succeeded")
+	s.setStatus(ctx, d, "success", "Deployment succeeded")
+	if d.Status != "success" {
+		return
+	}
+	title := "Preview ready for "
+	if !d.IsPreview() {
+		title = "Deployment live for "
+		if err == nil {
+			fresh.StorageBytes = storageBytes
+			fresh.CurrentDeploymentID = d.ReleaseID
+			s.Store.UpdateProject(ctx, fresh)
+		} else {
+			s.log().Error("project not updated after deployment", "project", d.ProjectID, "err", err)
+		}
+	}
+	s.notify(ctx, p.OwnerID, "deployment_success", title+p.Name, s.Cfg.ProjectURL(d.SiteSlug(p)))
 	s.cleanupDeployment(ctx, d, p)
 }
 
@@ -148,6 +200,11 @@ func (s *Server) processJob(ctx context.Context, job *domain.Job) {
 		s.Store.FinishJob(ctx, job.ID, "failed")
 		return
 	}
+	if reason := publishBlocked(p, d); reason != "" {
+		s.failDeployment(ctx, d, p, reason)
+		s.Store.FinishJob(ctx, job.ID, "failed")
+		return
+	}
 	defer func() {
 		state := "done"
 		if d.Status == "failed" {
@@ -163,7 +220,10 @@ func (s *Server) processJob(ctx context.Context, job *domain.Job) {
 		s.setStatus(ctx, d, "building")
 		s.logs.Append(d.ID, "Re-activating release "+d.TargetDeploymentID+" (no rebuild)")
 		s.setStatus(ctx, d, "publishing")
-		err := s.publisherCallCtx(ctx, "rollback", p.Slug, d.TargetDeploymentID)
+		if d.Status != "publishing" {
+			return
+		}
+		err := s.publisherCall(ctx, "rollback", p.Slug, d.TargetDeploymentID, false)
 		if err != nil {
 			s.failDeployment(ctx, d, p, "rollback failed: "+err.Error())
 			return
@@ -183,6 +243,9 @@ func (s *Server) processJob(ctx context.Context, job *domain.Job) {
 	case "github":
 		if s.Cfg.IsLocal() {
 			s.setStatus(ctx, d, "building")
+			if d.Terminal() {
+				return
+			}
 			s.failDeployment(ctx, d, p, "GitHub builds run on the central builder (GitHub Actions) in production; local mode cannot fetch private repositories without a configured GitHub App. Upload a ZIP locally, or configure the builder for production.")
 		} else {
 			s.dispatchBuilder(ctx, d, p)
@@ -192,38 +255,14 @@ func (s *Server) processJob(ctx context.Context, job *domain.Job) {
 	}
 }
 
-func (s *Server) publisherCallCtx(ctx context.Context, action, slug, deploymentID string) error {
-	token, err := pubtoken.Mint(s.Cfg.PublisherHMACKey, pubtoken.Claims{
-		Action: action, Slug: slug, DeploymentID: deploymentID,
-	}, 5*time.Minute)
-	if err != nil {
-		return err
-	}
-	body := fmt.Sprintf(`{"slug":%q,"deploymentId":%q}`, slug, deploymentID)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		strings.TrimRight(s.Cfg.PublisherURL, "/")+"/"+action, strings.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Publish-Token", token)
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	io.Copy(io.Discard, resp.Body)
-	if resp.StatusCode >= 300 {
-		return fmt.Errorf("publisher returned %d", resp.StatusCode)
-	}
-	return nil
-}
-
 // dispatchBuilder (production): enqueue on the central private builder repo
 // and wait for its OIDC-authenticated callbacks. The queue slot is held so
 // global concurrency stays 1. A stale-deployment sweeper bounds the wait.
 func (s *Server) dispatchBuilder(ctx context.Context, d *domain.Deployment, p *domain.Project) {
 	s.setStatus(ctx, d, "building")
+	if d.Terminal() {
+		return
+	}
 	if s.Cfg.GithubBuilderRepo == "" || s.Cfg.GithubBuilderToken == "" {
 		s.failDeployment(ctx, d, p, "central builder is not configured (GITHUB_BUILDER_REPO / GITHUB_BUILDER_TOKEN)")
 		return
@@ -265,7 +304,7 @@ func (s *Server) dispatchBuilder(ctx context.Context, d *domain.Deployment, p *d
 			if d.Branch == "" {
 				d.Branch = branch
 			}
-			s.Store.UpdateDeployment(ctx, d)
+			s.setStatus(ctx, d, "building")
 			s.logs.Append(d.ID, "Resolved "+branch+" @ "+sha[:7])
 		}
 	}
@@ -275,6 +314,9 @@ func (s *Server) dispatchBuilder(ctx context.Context, d *domain.Deployment, p *d
 		"package_manager": p.PackageManager, "node_version": p.NodeVersion,
 		"repository_full_name": repoFullName, "commit_sha": d.CommitSHA,
 		"installation_id": installationID,
+	}
+	if s.stopped(ctx, d) {
+		return
 	}
 	req := githubapp.BuildDispatch(s.Cfg.GithubBuilderRepo, s.Cfg.GithubBuilderWorkflow, "main", inputs)
 	if err := s.Github.Dispatch(ctx, s.Cfg.GithubBuilderToken, req); err != nil {
@@ -321,7 +363,16 @@ func (s *Server) localBuildAndPublish(ctx context.Context, d *domain.Deployment,
 		s.failDeployment(ctx, d, p, "local builder is disabled outside local environment")
 		return
 	}
+	buildCtx, cancel := context.WithCancel(ctx)
+	s.cancels.Store(d.ID, cancel)
+	defer func() {
+		s.cancels.Delete(d.ID)
+		cancel()
+	}()
 	s.setStatus(ctx, d, "building")
+	if d.Terminal() {
+		return
+	}
 	workDir, err := os.MkdirTemp(filepath.Join(s.Cfg.DataDir, "tmp"), "build-*")
 	if err != nil {
 		s.failDeployment(ctx, d, p, "could not create build directory")
@@ -341,7 +392,10 @@ func (s *Server) localBuildAndPublish(ctx context.Context, d *domain.Deployment,
 		return
 	}
 	env := s.decryptedEnvMap(ctx, p.ID)
-	outputDir, err := s.runPreset(ctx, d, p, buildRoot, env)
+	outputDir, err := s.runPreset(buildCtx, d, p, buildRoot, env)
+	if s.stopped(ctx, d) {
+		return
+	}
 	if err != nil {
 		s.failDeployment(ctx, d, p, err.Error())
 		return
@@ -361,14 +415,29 @@ func (s *Server) localBuildAndPublish(ctx context.Context, d *domain.Deployment,
 	}
 	// Account quota including this output (replacing current storage).
 	usage := s.usageForReq(ctx, p.OwnerID)
-	if usage.StorageBytes-p.StorageBytes+stats.Bytes > domain.MaxAccountStorage {
+	if !d.IsPreview() {
+		usage.StorageBytes -= p.StorageBytes
+	}
+	if usage.StorageBytes+stats.Bytes > domain.MaxAccountStorage {
 		s.failDeployment(ctx, d, p, "account storage quota exceeded (500 MB)")
 		return
 	}
 	s.setStatus(ctx, d, "publishing")
+	if d.Status != "publishing" {
+		return
+	}
 	artifactPath := filepath.Join(workDir, "artifact.zip")
 	if _, err := ziputil.ZipDir(outputDir, artifactPath); err != nil {
 		s.failDeployment(ctx, d, p, "could not package output: "+err.Error())
+		return
+	}
+	fresh, err := s.Store.GetProject(ctx, p.ID)
+	if err != nil {
+		s.failDeployment(ctx, d, p, "project no longer exists")
+		return
+	}
+	if reason := publishBlocked(fresh, d); reason != "" {
+		s.failDeployment(ctx, d, p, reason)
 		return
 	}
 	storageBytes, err := s.publishArtifact(ctx, d, p, artifactPath)
@@ -376,7 +445,7 @@ func (s *Server) localBuildAndPublish(ctx context.Context, d *domain.Deployment,
 		s.failDeployment(ctx, d, p, "publish failed: "+err.Error())
 		return
 	}
-	s.logs.Append(d.ID, fmt.Sprintf("Published %d files (%d bytes) to %s", stats.Files, stats.Bytes, s.Cfg.ProjectURL(p.Slug)))
+	s.logs.Append(d.ID, fmt.Sprintf("Published %d files (%d bytes) to %s", stats.Files, stats.Bytes, s.Cfg.ProjectURL(d.SiteSlug(p))))
 	if storageBytes <= 0 {
 		storageBytes = stats.Bytes
 	}
@@ -388,10 +457,12 @@ func (s *Server) localBuildAndPublish(ctx context.Context, d *domain.Deployment,
 func (s *Server) usageForReq(ctx context.Context, ownerID string) domain.Usage {
 	projects, _ := s.Store.ListProjectsByOwner(ctx, ownerID)
 	u := domain.Usage{}
+	sites, sitesOK := s.publisherSites(ctx, siteListDeadline)
 	for _, p := range projects {
 		if p.Status != "deleted" {
 			u.Projects++
-			u.StorageBytes += p.StorageBytes
+			deps, _ := s.Store.ListDeploymentsByProject(ctx, p.ID)
+			u.StorageBytes += p.StorageBytes + previewBytes(p, deps, sites, sitesOK)
 		}
 	}
 	return u
@@ -479,6 +550,7 @@ func (s *Server) runPreset(ctx context.Context, d *domain.Deployment, p *domain.
 func (s *Server) runCommand(ctx context.Context, d *domain.Deployment, dir string, env map[string]string, name string, args ...string) error {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
+	cmd.WaitDelay = 5 * time.Second
 	// Scrubbed environment: no platform secrets reach customer build scripts.
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -532,7 +604,7 @@ func (s *Server) runCommand(ctx context.Context, d *domain.Deployment, dir strin
 
 func (s *Server) publishArtifact(ctx context.Context, d *domain.Deployment, p *domain.Project, artifactPath string) (int64, error) {
 	token, err := pubtoken.Mint(s.Cfg.PublisherHMACKey, pubtoken.Claims{
-		Action: "publish", Slug: p.Slug, DeploymentID: d.ID,
+		Action: "publish", Slug: d.SiteSlug(p), DeploymentID: d.ID,
 	}, domain.PublishTimeout)
 	if err != nil {
 		return 0, err

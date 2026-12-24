@@ -37,6 +37,7 @@ type Server struct {
 	GithubOIDCIssuer string // empty = production GitHub issuer; tests only
 	Logger           *slog.Logger
 	logs             *logHub
+	pushMu           sync.Mutex
 	rateMu           sync.Mutex
 	rateHits         map[string][]time.Time
 	workerID         string
@@ -45,6 +46,8 @@ type Server struct {
 	jtiMu            sync.Mutex
 	jtiSeen          map[string]string
 	createMu         sync.Mutex
+	deployMu         sync.Mutex
+	cancels          sync.Map
 }
 
 type verifiedEntry struct {
@@ -317,12 +320,14 @@ func (s *Server) Handler() http.Handler {
 			r.Delete("/projects/{id}/env/{key}", s.handleDeleteEnv)
 			r.Delete("/projects/{id}/env", s.handleDeleteEnv)
 
+			r.Get("/deployments", s.handleListMyDeployments)
 			r.Get("/deployments/{id}", s.handleGetDeployment)
 			r.Get("/deployments/{id}/logs", s.handleDeploymentLogs)
 			r.Get("/deployments/{id}/logs/stream", s.handleDeploymentLogStream)
 			r.Post("/deployments/{id}/redeploy", s.handleRedeploy)
 			r.Post("/deployments/{id}/rollback", s.handleRollback)
 			r.Post("/deployments/{id}/cancel", s.handleCancelDeployment)
+			r.With(s.rateLimit(20, time.Minute)).Post("/deployments/{id}/promote", s.handlePromote)
 
 			r.Get("/github/status", s.handleGithubStatus)
 			r.Post("/github/installations", s.handleCreateInstallation)

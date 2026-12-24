@@ -1,6 +1,7 @@
 export type Role = 'user' | 'admin';
 export type ProjectStatus = 'active' | 'paused' | 'deleted' | 'suspended';
 export type DeploymentStatus = 'queued' | 'building' | 'publishing' | 'success' | 'failed' | 'cancelled';
+export type DeploymentEnvironment = 'production' | 'preview';
 export type DeploymentSource = 'zip' | 'github' | 'rollback' | 'redeploy';
 export type Framework = 'plain' | 'react-vite' | 'vue-vite' | 'svelte-vite' | 'astro' | 'angular';
 export type PackageManager = 'npm' | 'pnpm' | 'yarn';
@@ -10,11 +11,12 @@ export interface Project {
   id: string; ownerId: string; name: string; slug: string; framework: Framework | string;
   rootDir: string; packageManager: PackageManager | string; nodeVersion: string; spaFallback: boolean;
   status: ProjectStatus; storageBytes: number; currentDeploymentId?: string; productionUrl: string;
-  githubRepoId?: string; githubRepoFullName?: string; productionBranch?: string; createdAt: string; updatedAt: string;
+  githubRepoId?: string; githubRepoFullName?: string; productionBranch?: string; previewDeployments?: boolean; createdAt: string; updatedAt: string;
 }
 export interface Deployment {
   id: string; projectId: string; source: DeploymentSource; status: DeploymentStatus;
-  commitSha?: string; branch?: string; framework: string; outputBytes?: number;
+  commitSha?: string; commitMessage?: string; commitAuthor?: string; branch?: string; framework: string;
+  environment?: DeploymentEnvironment; url?: string; rollbackable?: boolean; projectName?: string; outputBytes?: number;
   errorSummary?: string; queuedAt: string; startedAt?: string; finishedAt?: string; createdAt: string;
 }
 export interface Notification { id: string; type: string; title: string; body: string; read: boolean; createdAt: string; }
@@ -28,7 +30,7 @@ export interface GithubRepository {
 export interface CreateProjectInput {
   name: string; slug: string; framework: Framework; rootDir: string;
   packageManager: PackageManager; nodeVersion: string; spaFallback: boolean;
-  githubRepoFullName?: string; productionBranch?: string;
+  githubRepoFullName?: string; productionBranch?: string; previewDeployments?: boolean;
 }
 export interface AdminOverview {
   users?: number; projects?: number; deployments?: number;

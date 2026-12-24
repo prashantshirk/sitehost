@@ -77,9 +77,10 @@ func (h *logHub) Lines(deploymentID string) []string {
 	return lines
 }
 
-// Subscribe returns nil when caps are hit (20 per deployment, 200 total)
+// Subscribe snapshots stored lines and registers under one lock, so no line
+// is missed or repeated. The channel is nil when caps are hit (20 per deployment, 200 total)
 // so log streaming cannot exhaust file descriptors.
-func (h *logHub) Subscribe(deploymentID string) chan string {
+func (h *logHub) Subscribe(deploymentID string) ([]string, chan string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	total := 0
@@ -87,14 +88,14 @@ func (h *logHub) Subscribe(deploymentID string) chan string {
 		total += len(m)
 	}
 	if total >= 200 || len(h.subs[deploymentID]) >= 20 {
-		return nil
+		return nil, nil
 	}
-	ch := make(chan string, 128)
+	ch := make(chan string, 512)
 	if h.subs[deploymentID] == nil {
 		h.subs[deploymentID] = map[chan string]bool{}
 	}
 	h.subs[deploymentID][ch] = true
-	return ch
+	return h.Lines(deploymentID), ch
 }
 
 func (h *logHub) Unsubscribe(deploymentID string, ch chan string) {

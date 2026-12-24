@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { errorMessage } from '../lib/api';
-import type { DeploymentStatus, ProjectStatus } from '../lib/types';
+import type { DeploymentEnvironment, DeploymentStatus, ProjectStatus } from '../lib/types';
 import { Badge } from './ui/badge';
 import { Skeleton } from './ui/skeleton';
 import { formatDuration, timeAgo } from '../lib/format';
-import { GitBranch } from 'lucide-react';
+import { ExternalLink, GitBranch } from 'lucide-react';
 
 export function useAsync<T>(fn: () => Promise<T>, deps: unknown[] = []) {
   // Result is tagged with the request key it belongs to; loading/error are
@@ -38,6 +38,25 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[] = []) {
     reload,
     setData,
   };
+}
+
+const IDLE_MS = 60_000;
+
+export function useIdleRefresh(busy: boolean, reload: () => void) {
+  useEffect(() => {
+    if (busy) return;
+    const t = setInterval(() => { if (document.visibilityState !== 'hidden') reload(); }, IDLE_MS);
+    return () => clearInterval(t);
+  }, [busy, reload]);
+}
+
+export function useMounted() {
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  return mounted;
 }
 
 export const btnPrimary = 'inline-flex items-center justify-center gap-2 rounded-md bg-primary h-9 px-4 text-sm font-medium text-primary-foreground transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50';
@@ -134,7 +153,7 @@ export function ConfirmButton({ label, confirmLabel, onConfirm, className = btnD
   }
   return (
     <span className="inline-flex flex-wrap items-center gap-2">
-      <button type="button" disabled={busy} className={className}
+      <button type="button" disabled={busy || disabled} className={className}
         onClick={async () => { setBusy(true); try { await onConfirm(); } finally { setBusy(false); setConfirming(false); } }}>
         {busy ? 'Working…' : confirmLabel}
       </button>
@@ -143,27 +162,45 @@ export function ConfirmButton({ label, confirmLabel, onConfirm, className = btnD
   );
 }
 
+export function EnvironmentBadge({ environment }: { environment?: DeploymentEnvironment }) {
+  return environment === 'preview'
+    ? <Badge variant="secondary">Preview</Badge>
+    : <Badge variant="outline">Production</Badge>;
+}
+
 export function DeploymentRow({ d, showProject }: { d: import('../lib/types').Deployment; showProject?: boolean }) {
+  const message = d.commitMessage?.split('\n')[0];
+  const sha = d.commitSha?.slice(0, 7);
   return (
     <li className="group flex flex-wrap items-center gap-x-4 gap-y-1 px-5 py-3.5 transition-colors hover:bg-muted/40">
       <StatusDot status={d.status} />
-      <div className="min-w-0">
+      <div className="min-w-0 flex-1">
         <Link to={`/deployments/${d.id}`} className="block truncate text-sm font-medium hover:underline">
-          {d.commitSha ? <span className="font-mono">{d.commitSha.slice(0, 7)}</span> : <span className="capitalize">{d.source} deployment</span>}
+          {message || (sha ? <span className="font-mono">{sha}</span> : <span className="capitalize">{d.source} deployment</span>)}
           <span className="ml-2 font-mono text-xs font-normal text-muted-foreground">{d.id.slice(0, 8)}</span>
         </Link>
-        <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
           <span className="capitalize">{d.status === 'success' ? 'Ready' : d.status}</span>
-          <span aria-hidden>·</span><span>Production</span>
-          {d.branch && <><span aria-hidden>·</span><GitBranch className="h-3 w-3" aria-hidden /><span className="font-mono">{d.branch}</span></>}
-          {showProject && <><span aria-hidden>·</span><Link to={`/projects/${d.projectId}`} className="hover:underline">Project</Link></>}
-        </p>
+          <EnvironmentBadge environment={d.environment} />
+          {message && sha && <span className="font-mono">{sha}</span>}
+          {d.branch && (
+            <span className="flex min-w-0 items-center gap-1">
+              <GitBranch className="h-3 w-3 shrink-0" aria-hidden /><span className="truncate font-mono">{d.branch}</span>
+            </span>
+          )}
+          {showProject && <Link to={`/projects/${d.projectId}`} className="max-w-full truncate hover:underline">{d.projectName || 'Project'}</Link>}
+          {d.url && (
+            <a href={d.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-foreground hover:underline">
+              Visit <ExternalLink className="h-3 w-3" aria-hidden />
+            </a>
+          )}
+        </div>
       </div>
       <div className="ml-auto text-right text-xs text-muted-foreground">
         <p>{timeAgo(d.createdAt)}</p>
         <p className="font-mono">{formatDuration(d.startedAt ?? d.queuedAt, d.finishedAt)}</p>
       </div>
-      {d.errorSummary && <p className="w-full text-sm text-red-600 dark:text-red-400">{d.errorSummary}</p>}
+      {d.errorSummary && <p className="w-full break-words text-sm text-red-600 dark:text-red-400">{d.errorSummary}</p>}
     </li>
   );
 }

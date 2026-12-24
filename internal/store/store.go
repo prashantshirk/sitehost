@@ -27,6 +27,7 @@ type Store interface {
 	CreateDeployment(ctx context.Context, d *domain.Deployment) error
 	GetDeployment(ctx context.Context, id string) (*domain.Deployment, error)
 	ListDeploymentsByProject(ctx context.Context, projectID string) ([]*domain.Deployment, error)
+	ListDeploymentsByOwner(ctx context.Context, ownerID string, limit int) ([]*domain.Deployment, error)
 	ListAllDeployments(ctx context.Context, limit int) ([]*domain.Deployment, error)
 	UpdateDeployment(ctx context.Context, d *domain.Deployment) error
 	CountDeployments(ctx context.Context) (int, error)

@@ -18,6 +18,7 @@ GitHub App private key, publisher HMAC key, env-var encryption key), VM disk, ot
 | Failed deploy taking site down | Immutable release dirs, validate-then-atomic-symlink; failure leaves `current` untouched; retention keeps 3, never deletes active |
 | Disk exhaustion | Quotas checked in API and publisher incl. temp space; output 100 MB/project, 500 MB/account |
 | SSRF via provider URLs | Provider base URLs from server config only, never user input |
+| Preview site outliving its project's controls, or squatting a preview name | Pause, suspend and delete cover every preview site and fail if the publisher does; publish re-checks project status before and after; user slugs cannot contain `--`; previews send `noindex`; push previews are opt-in and capped (2 active per project, 5 per account, 5 live previews per project) |
 | XSS in dashboard | React escaping, no `dangerouslySetInnerHTML` for user data, security headers, strict CORS allowlist |
 
 Out of scope initially: custom domains, SSR/functions, teams, billing (see architecture non-goals).

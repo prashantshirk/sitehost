@@ -6,8 +6,8 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const MIN_FILES = 12;
-const MIN_TESTS = 74;
+const MIN_FILES = 20;
+const MIN_TESTS = 131;
 const srcDir = fileURLToPath(new URL('../src', import.meta.url));
 
 function walk(dir) {

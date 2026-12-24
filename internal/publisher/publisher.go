@@ -160,7 +160,7 @@ func (s *Service) writeSitesMap() error {
 	}
 	var lines, spaLines []string
 	for _, e := range entries {
-		if !e.IsDir() || domain.ValidateSlug(e.Name()) != nil {
+		if !e.IsDir() || domain.ValidateSiteSlug(e.Name()) != nil {
 			continue
 		}
 		host := e.Name() + "." + s.Domain
@@ -279,7 +279,7 @@ func (s *Service) handlePublish(w http.ResponseWriter, r *http.Request) {
 	if claims == nil {
 		return
 	}
-	if err := domain.ValidateSlug(claims.Slug); err != nil || !validUUID(claims.DeploymentID) {
+	if err := domain.ValidateSiteSlug(claims.Slug); err != nil || !validUUID(claims.DeploymentID) {
 		writeErr(w, 400, "token missing slug/deployment")
 		return
 	}
@@ -434,7 +434,7 @@ func (s *Service) decodeSlugRequest(w http.ResponseWriter, r *http.Request, clai
 		writeErr(w, 403, "token slug does not match request")
 		return nil
 	}
-	if err := domain.ValidateSlug(req.Slug); err != nil {
+	if err := domain.ValidateSiteSlug(req.Slug); err != nil {
 		writeErr(w, 400, err.Error())
 		return nil
 	}
@@ -593,7 +593,7 @@ func (s *Service) slugForHost(host string) string {
 		return ""
 	}
 	slug := strings.TrimSuffix(host, suffix)
-	if strings.Contains(slug, ".") || domain.ValidateSlug(slug) != nil {
+	if strings.Contains(slug, ".") || domain.ValidateSiteSlug(slug) != nil {
 		return ""
 	}
 	if _, err := os.Stat(s.siteDir(slug)); err != nil {
@@ -611,7 +611,7 @@ func (s *Service) handleServe(w http.ResponseWriter, r *http.Request) {
 		// Also allow /sites/<slug>/... for local testing without wildcard DNS.
 		if s.Domain == "localhost" && strings.HasPrefix(r.URL.Path, "/sites/") {
 			parts := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/sites/"), "/", 2)
-			if domain.ValidateSlug(parts[0]) == nil {
+			if domain.ValidateSiteSlug(parts[0]) == nil {
 				if _, err := os.Stat(s.siteDir(parts[0])); err == nil {
 					slug = parts[0]
 					rest := "/"
@@ -628,6 +628,9 @@ func (s *Service) handleServe(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(404)
 		io.WriteString(w, notFoundPage)
 		return
+	}
+	if domain.ValidateSlug(slug) != nil {
+		w.Header().Set("X-Robots-Tag", "noindex")
 	}
 	cw := &countingWriter{ResponseWriter: w}
 	w = cw

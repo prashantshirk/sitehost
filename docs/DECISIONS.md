@@ -102,6 +102,18 @@ owner steps, not yet executed.
   only with real usage data. Sites stay up if VM2 (API/queue) is down,
   because serving does not depend on the control plane.
 
+## ADR-9: Preview deployments
+
+- **Context:** branches and uploads need to be viewable without touching
+  the production site.
+- **Decision:** push previews are opt-in per project. Each preview is its
+  own site directory and hostname `<slug>--<8 hex>.<domain>`, stable per
+  branch (per deployment for ZIP). Promote rebuilds the previewed commit
+  as a production deployment instead of copying preview output.
+- **Consequences:** nginx map/root layout is unchanged; preview storage
+  counts against the account; only 5 previews per project stay live; ZIP
+  previews cannot be redeployed, rolled back or promoted.
+
 ## Owner instruction 2026-12-19
 - Do not ask for permission during this build; make reasonable defaults.
 - GitHub: touch ONLY the `sitehost` repository (create + push source). Nothing else on GitHub: no other repos, no GitHub App creation, no workflows/Actions, no settings changes elsewhere.
