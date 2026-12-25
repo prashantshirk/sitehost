@@ -692,15 +692,15 @@ func (s *Service) handleServe(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Cache policy: immutable hashed assets, revalidate HTML.
+	// Cache policy: immutable hashed assets, revalidate everything else.
 	if strings.Contains(r.URL.Path, "/assets/") {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	} else if strings.HasSuffix(target, ".html") {
-		w.Header().Set("Cache-Control", "no-cache")
 	} else {
-		w.Header().Set("Cache-Control", "public, max-age=3600")
+		w.Header().Set("Cache-Control", "no-cache")
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("ETag", `"`+filepath.Base(realDir)+`"`)
+	r.Header.Del("If-Modified-Since")
 	http.ServeFile(w, r, target)
 }
 

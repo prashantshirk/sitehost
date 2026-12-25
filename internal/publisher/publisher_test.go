@@ -154,3 +154,98 @@ func TestBandwidthMeasuredAndAdminOnly(t *testing.T) {
 		t.Fatalf("bandwidth = %v", out.BandwidthBytesBySlug)
 	}
 }
+
+func TestRollbackReachesReturningVisitors(t *testing.T) {
+	root := t.TempDir()
+	svc, err := New(root, "localhost", testKey, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(svc.Handler())
+	defer srv.Close()
+
+	v1, v2 := domain.NewID(), domain.NewID()
+	if code := publish(t, srv, "demo", v1, "<h1>v1</h1>", false); code != 200 {
+		t.Fatalf("publish v1 code %d", code)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(root, "sites", "demo", "releases", v1, "index.html"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if code := publish(t, srv, "demo", v2, "<h1>v2</h1>", false); code != 200 {
+		t.Fatalf("publish v2 code %d", code)
+	}
+
+	revisit := func(headers map[string]string) (*http.Response, string) {
+		t.Helper()
+		req, _ := http.NewRequest("GET", srv.URL+"/", nil)
+		req.Host = "demo.localhost"
+		for name, value := range headers {
+			if value != "" {
+				req.Header.Set(name, value)
+			}
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp, string(raw)
+	}
+
+	first, _ := revisit(nil)
+	lastModified, etag := first.Header.Get("Last-Modified"), first.Header.Get("ETag")
+	cached := map[string]string{"If-Modified-Since": lastModified, "If-None-Match": etag}
+	if resp, _ := revisit(cached); resp.StatusCode != 304 {
+		t.Fatalf("unchanged release code %d, want 304", resp.StatusCode)
+	}
+
+	token, _ := pubtoken.Mint(testKey, pubtoken.Claims{Action: "rollback", Slug: "demo", DeploymentID: v1}, time.Minute)
+	req, _ := http.NewRequest("POST", srv.URL+"/rollback", strings.NewReader(`{"slug":"demo"}`))
+	req.Header.Set("X-Publish-Token", token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("rollback code %d", resp.StatusCode)
+	}
+
+	for name, headers := range map[string]map[string]string{
+		"with etag":              cached,
+		"cached before etag fix": {"If-Modified-Since": lastModified},
+	} {
+		if resp, body := revisit(headers); resp.StatusCode != 200 || body != "<h1>v1</h1>" {
+			t.Errorf("%s: code=%d body=%q, want v1: validate caches by release, not file date", name, resp.StatusCode, body)
+		}
+	}
+}
+
+func TestUnhashedFilesAreRevalidated(t *testing.T) {
+	root := t.TempDir()
+	svc, err := New(root, "localhost", testKey, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(svc.Handler())
+	defer srv.Close()
+	release := domain.NewID()
+	if code := publish(t, srv, "demo", release, "<h1>v1</h1>", false); code != 200 {
+		t.Fatalf("publish code %d", code)
+	}
+	if err := os.WriteFile(filepath.Join(root, "sites", "demo", "releases", release, "style.css"), []byte("body{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest("GET", srv.URL+"/style.css", nil)
+	req.Host = "demo.localhost"
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if got := resp.Header.Get("Cache-Control"); resp.StatusCode != 200 || got != "no-cache" {
+		t.Fatalf("style.css code=%d Cache-Control=%q, want no-cache: unhashed files must revalidate after a deploy", resp.StatusCode, got)
+	}
+}
