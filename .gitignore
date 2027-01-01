@@ -60,3 +60,9 @@ __pycache__/
 *.pyc
 !.env.vm1.example
 !.env.vm2.example
+
+# Internal audits, drafts & local notes
+antigravity-audit/
+audit/
+linkedin/
+PROJECT_NOTES.md
